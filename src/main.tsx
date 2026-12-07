@@ -2,7 +2,8 @@ import "./env";
 import { createCliRenderer } from "@opentui/core";
 import { render } from "@opentui/solid";
 import { mainMenu } from "./flows";
-import { App } from "./ui";
+import { App, ui } from "./ui";
+import { checkForUpdate } from "./update";
 import { findYkman, installPlan, parseYkmanMajor, useYkman, version } from "./ykman";
 
 // runs before the tui starts so installers get a normal terminal for their own prompts
@@ -42,8 +43,9 @@ async function ensureYkman(): Promise<boolean> {
   return true;
 }
 
+const runningVersion = process.env.KEYSMITH_VERSION ?? "dev";
 if (process.argv.includes("--version")) {
-  console.log(`keysmith ${process.env.KEYSMITH_VERSION ?? "dev"}`);
+  console.log(`keysmith ${runningVersion}`);
   process.exit(0);
 }
 
@@ -57,6 +59,11 @@ const renderer = await createCliRenderer({ exitOnCtrlC: true });
 renderer.on("destroy", () => process.exit(0));
 try {
   await render(App, renderer);
+  void checkForUpdate(runningVersion).then((latest) => {
+    if (!latest) return;
+    const release = latest.split("+")[0]!.includes("-") ? `tag/v${latest}` : "latest";
+    ui.notice(`keysmith ${latest} is out: https://github.com/patrickhere/keysmith/releases/${release}`);
+  }).catch(() => {});
   await mainMenu();
 } finally {
   renderer.destroy();

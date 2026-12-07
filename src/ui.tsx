@@ -22,6 +22,7 @@ const TONES: Record<Tone, string> = {
 };
 
 const [title, setTitle] = createSignal("");
+const [notice, setNotice] = createSignal("");
 const [lines, setLines] = createSignal<{ text: string; tone: Tone }[]>([]);
 const [prompt, setPrompt] = createSignal<Prompt | null>(null);
 
@@ -40,6 +41,9 @@ export const ui = {
   screen(name: string) {
     setTitle(name);
     setLines([]);
+  },
+  notice(text: string) {
+    setNotice(text);
   },
   say(text: string, tone: Tone = "info") {
     setLines((l) => [...l, { text, tone }]);
@@ -151,6 +155,9 @@ export function App() {
         </For>
       </box>
       <text fg={TONES.dim} flexShrink={0}>{title()}</text>
+      <Show when={notice()}>
+        <text fg={ACCENT} flexShrink={0} wrapMode="none">{notice()}</text>
+      </Show>
       <scrollbox flexGrow={1} stickyScroll stickyStart="bottom" marginTop={1}>
         <For each={lines()}>{(l) => <text fg={TONES[l.tone]}>{l.text}</text>}</For>
       </scrollbox>

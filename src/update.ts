@@ -1,0 +1,74 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { settingsDir } from "./store";
+
+const DAY = 24 * 60 * 60 * 1000;
+const RELEASES_API = "https://api.github.com/repos/patrickhere/keysmith/releases?per_page=20";
+type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+type Cache = { checkedAt: number; latest: string | null };
+type Version = { text: string; core: number[]; pre: string[] };
+
+function parseVersion(text: string): Version | null {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9a-z-]+(?:\.[0-9a-z-]+)*))?(?:\+[0-9a-z-]+(?:\.[0-9a-z-]+)*)?$/i.exec(text);
+  return match?.[0] === text ? { text, core: match.slice(1, 4).map(Number), pre: match[4]?.split(".") ?? [] } : null;
+}
+
+function compare(a: Version, b: Version): number {
+  for (let i = 0; i < 3; i++) {
+    if (a.core[i] !== b.core[i]) return a.core[i]! - b.core[i]!;
+  }
+  if (!a.pre.length || !b.pre.length) return b.pre.length - a.pre.length;
+  for (const [i, part] of a.pre.entries()) {
+    const other = b.pre[i];
+    if (other === undefined) return 1;
+    if (part === other) continue;
+    const numeric = /^\d+$/.test(part);
+    const otherNumeric = /^\d+$/.test(other);
+    if (numeric !== otherNumeric) return numeric ? -1 : 1;
+    if (!numeric) return part < other ? -1 : 1;
+    if (Number(part) !== Number(other)) return Number(part) - Number(other);
+  }
+  return a.pre.length - b.pre.length;
+}
+
+async function fetchLatest(running: Version, request: Fetch): Promise<Version | null> {
+  const response = await request(RELEASES_API, {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "keysmith" },
+    redirect: "error",
+    signal: AbortSignal.timeout(4000),
+  });
+  if (response.status !== 200) return null;
+  const releases: unknown = await response.json();
+  if (!Array.isArray(releases)) return null;
+  let latest: Version | null = null;
+  for (const release of releases) {
+    if (release?.draft !== false || typeof release.tag_name !== "string") continue;
+    const version = parseVersion(release.tag_name.replace(/^v/, ""));
+    if (!version || (version.pre.length && !running.pre.length)) continue;
+    if (!latest || compare(version, latest) > 0) latest = version;
+  }
+  return latest;
+}
+
+export async function checkForUpdate(version: string, request: Fetch = fetch, now = Date.now): Promise<string | null> {
+  if (version === "dev" || process.env.KEYSMITH_NO_UPDATE_CHECK) return null;
+  try {
+    const running = parseVersion(version);
+    if (!running) return null;
+    const dir = settingsDir();
+    const file = join(dir, "update-check.json");
+    const checkedAt = now();
+    const cache: Cache | null = await readFile(file, "utf8").then(JSON.parse).catch(() => null);
+    let latest = typeof cache?.latest === "string" ? parseVersion(cache.latest) : null;
+    if (!cache || !Number.isFinite(cache.checkedAt) || checkedAt - cache.checkedAt >= DAY || (cache.latest !== null && !latest)) {
+      latest = await fetchLatest(running, request).catch(() => null);
+      await mkdir(dir, { recursive: true });
+      const temp = `${file}.${crypto.randomUUID()}.tmp`;
+      await writeFile(temp, JSON.stringify({ checkedAt, latest: latest?.text ?? null }) + "\n", { mode: 0o600 });
+      await rename(temp, file);
+    }
+    return latest && (!latest.pre.length || running.pre.length) && compare(latest, running) > 0 ? latest.text : null;
+  } catch {
+    return null;
+  }
+}

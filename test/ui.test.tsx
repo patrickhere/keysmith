@@ -23,7 +23,7 @@ mock.module("../src/store", () => ({
   deletePattern: async (id: string) => void keychain.delete(id),
 }));
 
-const { App } = await import("../src/ui");
+const { App, ui: appUi } = await import("../src/ui");
 const { mainMenu } = await import("../src/flows");
 const { useYkman } = await import("../src/ykman");
 useYkman(wrapper);
@@ -113,3 +113,15 @@ test("add a profile, then program a key with it", async () => {
   expect(keychain.size).toBe(1);
   expect(readFileSync(join(dir, "home", "settings.json"), "utf8")).not.toContain("Gate");
 }, 30000);
+
+test("the update notice stays under the title when the screen changes", async () => {
+  const notice = "keysmith 0.2.0 is out: https://github.com/patrickhere/keysmith/releases/latest";
+  appUi.screen("first screen");
+  appUi.notice(notice);
+  const first = (await frame()).split("\n");
+  expect(first[first.findIndex((line) => line.includes("first screen")) + 1]).toContain(notice);
+  appUi.screen("next screen");
+  const next = (await frame()).split("\n");
+  expect(next[next.findIndex((line) => line.includes("next screen")) + 1]).toContain(notice);
+  appUi.notice("");
+});

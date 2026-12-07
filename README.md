@@ -22,6 +22,8 @@ on windows, double-click `keysmith-windows-x64.exe` or run it from windows termi
 
 keysmith needs ykman 5.x (the yubikey manager cli). if it's missing, keysmith offers to install it with winget on windows, homebrew on macOS or pipx on linux, and prints the manual steps when none of those are around. ykman 6 changed how it reads passwords, so keysmith stops with a message if it finds 6.x.
 
+keysmith checks github at most once a day and shows a note if there's a newer release, but never updates itself (`KEYSMITH_NO_UPDATE_CHECK=1` turns off the check).
+
 ## what it does
 
 - program one key, every key plugged in, or a stack of keys one after another
