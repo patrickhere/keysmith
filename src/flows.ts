@@ -211,6 +211,41 @@ async function writeKey(job: Job, key: Key, blocked?: Map<string, string>): Prom
   });
 }
 
+function mismatchHint(text: string, expected: string, other: string | null): string {
+  if (text.length < Math.min(2, expected.length)) return "nothing came through. touch the gold contact and try again.";
+  if (text !== expected && text === other) return "that looks like the other press. a long press needs about 3 seconds.";
+  if (text !== expected && text.length === expected.length) return "the characters differ. this pc may not be using a us keyboard layout.";
+  return "it typed something else. check you touched the right key.";
+}
+
+async function testKey(job: Job) {
+  if (!(await ui.confirm("test the key now?", true))) return;
+  for (const [i, expected] of job.slots.entries()) {
+    if (expected === null) continue;
+    const press = i === 0 ? "short press" : "long press";
+    const touch = i === 0 ? "touch the key briefly" : "hold the key about 3 seconds";
+    while (true) {
+      const capture = await ui.capture(`${press}: ${touch}`);
+      if (capture === null) return;
+      const matches = capture.text === expected && capture.enter === job.profile.enter;
+      const hint = matches ? "" : mismatchHint(capture.text, expected, job.slots[i === 0 ? 1 : 0]);
+      capture.text = "";
+      if (matches) {
+        ui.say(`${press}: matches`, "ok");
+        break;
+      }
+      ui.say(`${press}: doesn't match`, "err");
+      ui.say(hint, "dim");
+      const again = await ui.choose("", [
+        { name: "try again", value: true },
+        { name: "skip", value: false },
+      ]);
+      if (again === null) return;
+      if (!again) break;
+    }
+  }
+}
+
 export async function programOne() {
   ui.screen("program a key");
   const key = await retry(singleKey);
@@ -227,7 +262,10 @@ export async function programOne() {
     }
     const err = await writeKey(job, key);
     if (err) ui.say(err, "err");
-    else ui.say(`${label} is done. test it on the real sign-in screen.`, "ok");
+    else {
+      ui.say(`${label} is done.`, "ok");
+      await testKey(job);
+    }
   } finally {
     clearJob(job);
   }
@@ -285,11 +323,14 @@ export async function programMany() {
         } else {
           done.set(key.serial, label);
           failed.delete(key.serial);
-          ui.say(`${label} done, unplug it.`, "ok");
+          ui.say(`${label} is done.`, "ok");
+          await testKey(job);
         }
       }
     }
-    ui.say(`programmed: ${done.size}${done.size ? ` (${[...done.values()].join("; ")})` : ""}`, done.size ? "ok" : "info");
+    const programmed = done.size ? ` (${[...done.values()].join("; ")})` : "";
+    const reminder = mode === "all" && done.size ? ". test the keys on the real sign-in screen." : "";
+    ui.say(`programmed: ${done.size}${programmed}${reminder}`, done.size ? "ok" : "info");
     for (const { label, err } of failed.values()) ui.say(`failed ${label}: ${err}`, "err");
   } finally {
     stickyOtp = false;

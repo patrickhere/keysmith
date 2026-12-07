@@ -60,7 +60,7 @@ async function down(n: number) {
   await frame();
 }
 
-test("add a profile, then program a key with it", async () => {
+test("add a profile, then program and test both presses", async () => {
   void mainMenu();
   await until("what do you want to do");
   await down(2);
@@ -116,6 +116,27 @@ test("add a profile, then program a key with it", async () => {
   expect(writes.map((c) => c.stdin)).toEqual(["Gate1234#\n", "admin\tGate1234#\n"]);
   expect(keychain.size).toBe(1);
   expect(readFileSync(join(dir, "home", "settings.json"), "utf8")).not.toContain("Gate");
+
+  await until("test the key now?");
+  await enter();
+  await until("short press: touch the key briefly");
+  await ui.mockInput.typeText("Gate1234#");
+  const short = await frame();
+  expect(short).toContain(".........");
+  expect(short).not.toContain("Gate1234#");
+  await enter();
+  await until("long press: hold the key about 3 seconds");
+  await ui.mockInput.typeText("admin");
+  ui.mockInput.pressTab();
+  await ui.mockInput.typeText("Gate1234#");
+  const long = await frame();
+  expect(long).toContain("...............");
+  expect(long).not.toContain("Gate1234#");
+  await enter();
+  const tested = await until("long press: matches");
+  expect(tested).toContain("short press: matches");
+  expect(tested).not.toContain("Gate1234#");
+
   await enter();
   await until("what do you want to do");
   ui.mockInput.pressEscape();
@@ -149,6 +170,9 @@ test.each([
       ["config", "usb", "--enable", "OTP", "--force"],
       ["otp", "static", "--force", "--keyboard-layout", "US", "--no-enter", "1"],
     ]);
+    await until("test the key now?");
+    await down(1);
+    await enter();
     await enter();
     await flow;
   } finally {
@@ -158,6 +182,57 @@ test.each([
     keychain.delete("otp-test");
   }
 }, 15000);
+
+async function startKeyTest() {
+  realStore.saveProfiles([{ id: "capture-test", name: "capture test", username: "", short: "password", long: "none", enter: false }]);
+  keychain.set("capture-test", "Sample321");
+  const flow = programOne();
+  await until("which profile");
+  await enter();
+  await until("overwrite the short press");
+  await down(1);
+  await enter();
+  await until("test the key now?");
+  await enter();
+  await until("short press: touch the key briefly");
+  return { flow };
+}
+
+test("a same-length mismatch hints at the layout and can be retried without enter", async () => {
+  const { flow } = await startKeyTest();
+  await type("Sample32!");
+  const mismatch = await until("short press: doesn't match");
+  expect(mismatch).toContain("the characters differ. this pc may not be using a us keyboard layout.");
+  expect(mismatch).toContain("skip");
+  expect(mismatch).not.toContain("Sample32");
+
+  await enter();
+  await until("short press: touch the key briefly");
+  await type("Sample321");
+  const wrongEnter = await until("it typed something else. check you touched the right key.");
+  expect(wrongEnter).not.toContain("short press: matches");
+
+  await enter();
+  await until("short press: touch the key briefly");
+  await ui.mockInput.typeText("Sample321");
+  expect(await until("short press: matches")).not.toContain("Sample321");
+  await enter();
+  await flow;
+});
+
+test("esc clears a partial capture and returns to done", async () => {
+  const { flow } = await startKeyTest();
+  await ui.mockInput.typeText("Sample");
+  expect(await frame()).toContain("......");
+  ui.mockInput.pressEscape();
+  const done = await frame();
+  expect(done.split("\n").map((line) => line.trim())).toContain("done");
+  expect(done).not.toContain("Sample");
+  expect(done).not.toContain("touch the key now");
+  expect(done).not.toContain("doesn't match");
+  await enter();
+  await flow;
+});
 
 test("the update notice stays under the title when the screen changes", async () => {
   const notice = "keysmith 0.2.0 is out: https://github.com/patrickhere/keysmith/releases/latest";

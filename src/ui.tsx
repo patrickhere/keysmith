@@ -4,10 +4,12 @@ import { banner } from "./banner";
 
 export type Tone = "info" | "ok" | "warn" | "err" | "dim";
 export type Choice<T> = { name: string; value: T; description?: string };
+type Capture = { text: string; enter: boolean };
 
 type Prompt =
   | { kind: "text"; label: string; initial: string; resolve: (v: string | null) => void }
   | { kind: "secret"; label: string; resolve: (v: string | null) => void }
+  | { kind: "capture"; label: string; resolve: (v: Capture | null) => void }
   | { kind: "choice"; label: string; options: Choice<unknown>[]; resolve: (v: unknown) => void }
   | { kind: "busy"; label: string };
 
@@ -56,6 +58,9 @@ export const ui = {
   },
   secret(label: string): Promise<string | null> {
     return ask((resolve) => ({ kind: "secret", label, resolve }));
+  },
+  capture(label: string): Promise<Capture | null> {
+    return ask((resolve) => ({ kind: "capture", label, resolve }));
   },
   choose<T>(label: string, options: Choice<T>[]): Promise<T | null> {
     return ask((resolve) => ({ kind: "choice", label, options, resolve: resolve as (v: unknown) => void }));
@@ -122,6 +127,38 @@ function SecretPrompt(props: { p: Extract<Prompt, { kind: "secret" }> }) {
   );
 }
 
+function CapturePrompt(props: { p: Extract<Prompt, { kind: "capture" }> }) {
+  let text = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const [length, setLength] = createSignal(0);
+  const finish = (enter: boolean) => props.p.resolve({ text, enter });
+  onCleanup(() => {
+    clearTimeout(timer);
+    text = "";
+  });
+  useKeyboard((key) => {
+    if (key.ctrl || key.meta || key.name === "escape") return;
+    key.preventDefault();
+    if (key.name === "return" || key.name === "kpenter" || key.name === "linefeed") {
+      finish(true);
+      return;
+    }
+    if (key.name === "tab") text += "\t";
+    else if (key.sequence && !/\p{Cc}/u.test(key.sequence)) text += key.sequence;
+    else return;
+    setLength([...text].length);
+    clearTimeout(timer);
+    timer = setTimeout(() => finish(false), 1500);
+  });
+  return (
+    <box flexDirection="column">
+      <text fg={ACCENT}>{props.p.label}</text>
+      <text>{".".repeat(length()) || " "}</text>
+      <text fg={TONES.dim}>touch the key now. esc cancels</text>
+    </box>
+  );
+}
+
 function ChoicePrompt(props: { p: Extract<Prompt, { kind: "choice" }> }) {
   const options = props.p.options.map((o) => ({ name: o.name, description: o.description ?? "", value: o.value }));
   const withDesc = options.some((o) => o.description);
@@ -176,6 +213,9 @@ export function App() {
             </Match>
             <Match when={p.kind === "secret"}>
               <SecretPrompt p={p as Extract<Prompt, { kind: "secret" }>} />
+            </Match>
+            <Match when={p.kind === "capture"}>
+              <CapturePrompt p={p as Extract<Prompt, { kind: "capture" }>} />
             </Match>
             <Match when={p.kind === "choice"}>
               <ChoicePrompt p={p as Extract<Prompt, { kind: "choice" }>} />
