@@ -2,6 +2,7 @@ import "./env";
 import { createCliRenderer } from "@opentui/core";
 import { render } from "@opentui/solid";
 import { mainMenu } from "./flows";
+import { purgeSettings } from "./store";
 import { App, ui } from "./ui";
 import { checkForUpdate } from "./update";
 import { findYkman, installPlan, parseYkmanMajor, useYkman, version } from "./ykman";
@@ -58,6 +59,7 @@ export async function main(args = process.argv, createRenderer = createCliRender
     console.log(`keysmith ${runningVersion}`);
     return 0;
   }
+  if (args.includes("--purge")) return purgeSettings();
 
   if (!(await ensureYkman())) {
     if (process.platform === "win32") prompt("press enter to close");

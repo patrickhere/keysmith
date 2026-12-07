@@ -40,6 +40,31 @@ test("version exits before looking for ykman or opening a terminal", async () =>
   }
 });
 
+test.each(["missing", "damaged"] as const)("purge works without ykman when settings are %s", async (state) => {
+  delete process.env.KEYSMITH_YKMAN;
+  const path = join(home, "settings.json");
+  if (state === "damaged") writeFileSync(path, "{ nope");
+  const which = spyOn(Bun, "which").mockReturnValue(null);
+  const question = spyOn(globalThis, "prompt").mockReturnValue(null);
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(await main(["--purge"], async () => {
+      throw new Error("purge opened the TUI");
+    })).toBe(0);
+    expect(which).not.toHaveBeenCalled();
+    expect(question).not.toHaveBeenCalled();
+    expect(error.mock.calls).toEqual([[state === "missing" ? `settings file is missing: ${path}` : `couldn't read settings file: ${path}`]]);
+    expect(log.mock.calls).toEqual([["removed 0 saved password(s)"], [`removed ${home}`]]);
+    expect(existsSync(home)).toBe(false);
+  } finally {
+    which.mockRestore();
+    question.mockRestore();
+    log.mockRestore();
+    error.mockRestore();
+  }
+});
+
 test("incompatible or unlaunchable ykman fails before starting the TUI", async () => {
   const log = spyOn(console, "log").mockImplementation(() => {});
   try {
@@ -79,7 +104,8 @@ test.each(["manual", "declined", "failed", "not on PATH", "installed"] as const)
       if (screen) {
         try {
           await waitFor(screen, "what do you want to do");
-          screen.mockInput.pressEscape();
+          for (let i = 0; i < 10; i++) screen.mockInput.pressArrow("down");
+          screen.mockInput.pressEnter();
         } finally {
           screen.renderer.destroy();
         }

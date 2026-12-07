@@ -1,10 +1,10 @@
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { testRender } from "@opentui/solid";
 import { checkKeys, exportFlow, importFlow, mainMenu, manageProfiles, programMany, programOne, wipe } from "../src/flows";
 import { encryptExport } from "../src/share";
-import { loadProfiles, saveProfiles, settingsFile, type Profile } from "../src/store";
+import { loadProfiles, purgeSettings, saveProfiles, settingsFile, type Profile } from "../src/store";
 import { App, ui } from "../src/ui";
 import { device, readDevices, touch, writeDevices, type Slot } from "./devices";
 import { fixture } from "./fixtures";
@@ -41,6 +41,30 @@ afterEach(() => {
 afterAll(() => {
   screen.renderer.destroy();
   close();
+});
+
+test.each([false, true])("purge removes saved passwords and settings even with a skipped profile (delete fails: %s)", async (fails) => {
+  const second = { ...profile, id: "p2", name: "client b" };
+  const skipped = { id: "broken" };
+  writeFileSync(settingsFile(), JSON.stringify({ profiles: [profile, second, skipped, null, { id: "missing" }] }));
+  for (const { id } of [profile, second, skipped]) keychain.set(id, password);
+  const remove = spyOn(fakeSecrets, "delete").mockImplementation(async (entry) => {
+    if (fails && entry.name === profile.id) throw new Error("keychain refused the delete");
+    return keychain.delete(account(entry));
+  });
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(await purgeSettings()).toBe(fails ? 1 : 0);
+    expect([...keychain.keys()]).toEqual(fails ? [profile.id] : []);
+    expect(existsSync(home)).toBe(false);
+    expect(log.mock.calls).toEqual([[`removed ${fails ? 2 : 3} saved password(s)`], [`removed ${home}`]]);
+    expect(error.mock.calls).toEqual(fails ? [["couldn't remove 1 saved password(s) from the keychain"]] : []);
+  } finally {
+    remove.mockRestore();
+    log.mockRestore();
+    error.mockRestore();
+  }
 });
 
 function seed(overrides: Partial<Profile> = {}, pattern = password) {

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { checkPresses, checkUsername, PRESS_MODES, type PressMode } from "./text";
@@ -128,7 +128,43 @@ export async function readPattern(id: string): Promise<string> {
 }
 
 export async function deletePattern(id: string) {
-  await Bun.secrets.delete({ service: SERVICE, name: id });
+  return Bun.secrets.delete({ service: SERVICE, name: id });
+}
+
+export async function purgeSettings(): Promise<number> {
+  const dir = settingsDir();
+  const ids = new Set<string>();
+  try {
+    const settings = readSettings();
+    if (!settings) console.error(`settings file is missing: ${settingsFile()}`);
+    for (const raw of settings?.profiles ?? []) {
+      const id = (raw as { id?: unknown } | null)?.id;
+      if (typeof id === "string" && id) ids.add(id);
+    }
+  } catch {
+    console.error(`couldn't read settings file: ${settingsFile()}`);
+  }
+
+  let removed = 0;
+  let failed = 0;
+  for (const id of ids) {
+    try {
+      if (await deletePattern(id)) removed++;
+    } catch {
+      failed++;
+    }
+  }
+  console.log(`removed ${removed} saved password(s)`);
+  if (failed) console.error(`couldn't remove ${failed} saved password(s) from the keychain`);
+
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    console.log(`removed ${dir}`);
+  } catch (e) {
+    console.error(`couldn't remove ${dir}: ${(e as Error).message}`);
+    return 1;
+  }
+  return failed ? 1 : 0;
 }
 
 export async function checkKeychain() {
