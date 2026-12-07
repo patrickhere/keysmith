@@ -11,7 +11,19 @@ passwords can have placeholders like `{site}` or `{room}`. keysmith asks for eac
 
 ## running it
 
-grab the binary for your machine from the releases page and run it from a terminal:
+windows (PowerShell):
+
+```powershell
+irm https://keysmith.hartforge.dev/install | iex
+```
+
+mac and linux:
+
+```sh
+curl -fsSL https://keysmith.hartforge.dev/install | sh
+```
+
+you can also grab the binary for your machine from the [releases page](https://github.com/patrickhere/keysmith/releases) and run it from a terminal:
 
 ```
 chmod +x keysmith-darwin-arm64
@@ -57,9 +69,9 @@ export writes the profiles you pick, passwords included, into one file encrypted
 
 ## first run notes
 
-- macOS and linux: the download isn't executable yet. run `chmod +x keysmith-<name>` first, using the downloaded file's name.
-- windows: the exe isn't signed yet, so smartscreen may block it the first time. click "more info", then "run anyway".
-- macOS: gatekeeper blocks the download because it isn't notarized. on macOS 15 and later, right-clicking and picking open no longer works. try opening it once, then go to system settings, privacy & security, and click "open anyway". you can also run `xattr -d com.apple.quarantine keysmith-darwin-arm64`.
+- macOS and linux: if you downloaded the binary by hand, run `chmod +x keysmith-<name>` first, using the downloaded file's name.
+- windows: if smartscreen blocks the exe, click "more info", then "run anyway".
+- macOS: gatekeeper blocks manual downloads because the binary isn't notarized. on macOS 15 and later, right-clicking and picking open no longer works. try opening it once, then go to system settings, privacy & security, and click "open anyway". you can also run `xattr -d com.apple.quarantine keysmith-darwin-arm64`.
 - linux: if keysmith can't see a plugged in key, your user doesn't have access to it yet. the udev rules that ship with your distro's yubikey-manager package fix that
 
 ## building
