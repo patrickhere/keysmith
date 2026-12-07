@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildJob, writeJob, type Job } from "../src/job";
-import { loadProfiles, saveProfiles, type Profile } from "../src/store";
+import { loadProfiles, removeSkippedProfiles, saveProfiles, type Profile } from "../src/store";
 import { checkPattern, checkPresses, fill, isTypeable, placeholders, staticLength } from "../src/text";
 import { deleteSlot, enableOtp, listKeys, otpStatus, parseOtpStatus, parseYkmanMajor, slotStatus, useYkman, YKMAN_TIMEOUT } from "../src/ykman";
 
@@ -210,9 +210,27 @@ describe("ykman", () => {
 describe("store", () => {
   test("profiles round trip and nothing secret is in the file", () => {
     saveProfiles([profile]);
-    expect(loadProfiles()).toEqual([profile]);
+    expect(loadProfiles()).toEqual({ profiles: [profile], skipped: [] });
     const raw = readFileSync(join(dir, "home", "settings.json"), "utf8");
     expect(raw).not.toContain("secret");
+  });
+
+  test("skips a bad entry and keeps it until cleanup is requested", () => {
+    const path = join(dir, "home", "settings.json");
+    const bad = { ...profile, id: "bad", name: "broken", short: "invalid" };
+    const good = { ...profile, extra: "keep this on cleanup" };
+    const settings = { version: 1, extra: "keep this too", profiles: [good, bad] };
+    writeFileSync(path, JSON.stringify(settings));
+    expect(loadProfiles()).toEqual({ profiles: [profile], skipped: ["entry 2: bad press setting in broken"] });
+
+    const updated = { ...profile, name: "updated" };
+    saveProfiles([updated]);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ ...settings, profiles: [updated, bad] });
+
+    writeFileSync(path, JSON.stringify(settings));
+    removeSkippedProfiles();
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ ...settings, profiles: [good] });
+    expect(loadProfiles()).toEqual({ profiles: [profile], skipped: [] });
   });
 
   test("a damaged file is reported, not silently reset", () => {

@@ -362,3 +362,25 @@ test("search again finds a key plugged in after the first look", async () => {
     process.env.FAKE_YKMAN_KEYS = "111";
   }
 });
+
+test("the profiles screen can remove skipped entries from settings", async () => {
+  const path = join(dir, "home", "settings.json");
+  const good = { id: "good", name: "good", username: "", short: "password", long: "none", enter: false };
+  writeFileSync(path, JSON.stringify({ version: 1, profiles: [good, null] }));
+  const flow = mainMenu();
+  expect(await until("skipped 1 invalid profile entry. see profiles.")).not.toContain("import a shared file");
+  await down(2);
+  await enter();
+  expect(await until("remove skipped entries")).toContain("skipped entry 2: not a profile");
+  await down(3);
+  await enter();
+  await until("remove the skipped entries from settings.json?");
+  await down(1);
+  await enter();
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 1, profiles: [good] });
+  await until("edit a profile");
+  ui.mockInput.pressEscape();
+  expect(await until("what do you want to do")).not.toContain("invalid profile");
+  ui.mockInput.pressEscape();
+  await flow;
+});

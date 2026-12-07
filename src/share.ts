@@ -137,7 +137,7 @@ export async function readExport(path: string, passphrase: string): Promise<Shar
 // every password is saved under a fresh id first, and the settings file only points at them
 // once all of them are in. a failure part way leaves the existing profiles untouched.
 export async function importProfiles(incoming: SharedProfile[], replace: boolean): Promise<{ added: string[]; replaced: string[]; skipped: string[] }> {
-  const profiles = loadProfiles();
+  const { profiles } = loadProfiles();
   const result = { added: [] as string[], replaced: [] as string[], skipped: [] as string[] };
   const staged: string[] = [];
   const superseded: string[] = [];

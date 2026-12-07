@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { checkPresses, checkUsername, PRESS_MODES, type PressMode } from "./text";
@@ -26,6 +26,7 @@ function settingsFile(): string {
 }
 
 function parseProfile(raw: unknown): Profile {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("not a profile");
   const p = raw as Record<string, unknown>;
   if (typeof p.id !== "string" || !p.id) throw new Error("profile without an id");
   if (typeof p.name !== "string" || !p.name) throw new Error("profile without a name");
@@ -47,27 +48,71 @@ function parseProfile(raw: unknown): Profile {
   return profile;
 }
 
-export function loadProfiles(): Profile[] {
+function readSettings(): { profiles: unknown[] } | null {
   const file = settingsFile();
-  if (!existsSync(file)) return [];
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
   let data: unknown;
   try {
-    data = JSON.parse(readFileSync(file, "utf8"));
+    data = JSON.parse(text);
   } catch {
     throw new Error(`${file} looks damaged. rename or delete it to start fresh.`);
   }
-  const list = (data as { profiles?: unknown }).profiles;
-  if (!Array.isArray(list)) throw new Error(`${file} looks damaged. rename or delete it to start fresh.`);
-  return list.map(parseProfile);
+  const profiles = (data as { profiles?: unknown } | null)?.profiles;
+  if (!Array.isArray(profiles)) throw new Error(`${file} looks damaged. rename or delete it to start fresh.`);
+  return { ...data as object, profiles };
+}
+
+function profileEntries(list: unknown[]) {
+  return list.map((raw, i) => {
+    try {
+      return { raw, profile: parseProfile(raw) };
+    } catch (e) {
+      return { raw, reason: `entry ${i + 1}: ${(e as Error).message}` };
+    }
+  });
+}
+
+export function loadProfiles(): { profiles: Profile[]; skipped: string[] } {
+  const profiles: Profile[] = [];
+  const skipped: string[] = [];
+  for (const entry of profileEntries(readSettings()?.profiles ?? [])) {
+    if (entry.profile) profiles.push(entry.profile);
+    else skipped.push(entry.reason);
+  }
+  return { profiles, skipped };
 }
 
 // write to a temp file and rename it over the old one, so a failed save can't wreck it
-export function saveProfiles(profiles: Profile[]) {
+function writeSettings(settings: { profiles: unknown[] }) {
   mkdirSync(settingsDir(), { recursive: true });
   const file = settingsFile();
-  const temp = `${file}.tmp`;
-  writeFileSync(temp, JSON.stringify({ version: 1, profiles }, null, 2) + "\n", { mode: 0o600 });
+  const temp = `${file}.${crypto.randomUUID()}.tmp`;
+  writeFileSync(temp, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
   renameSync(temp, file);
+}
+
+export function saveProfiles(profiles: Profile[]) {
+  const settings = readSettings() ?? { version: 1, profiles: [] };
+  let next = 0;
+  const list: unknown[] = [];
+  for (const entry of profileEntries(settings.profiles)) {
+    if (!entry.profile) list.push(entry.raw);
+    else if (next < profiles.length) list.push(profiles[next++]);
+  }
+  writeSettings({ ...settings, profiles: [...list, ...profiles.slice(next)] });
+}
+
+export function removeSkippedProfiles() {
+  const settings = readSettings();
+  if (!settings) return;
+  const profiles = profileEntries(settings.profiles).filter((entry) => entry.profile).map((entry) => entry.raw);
+  if (profiles.length !== settings.profiles.length) writeSettings({ ...settings, profiles });
 }
 
 export async function savePattern(id: string, pattern: string) {

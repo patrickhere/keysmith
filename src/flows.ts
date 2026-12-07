@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { buildJob, clearJob, overwriteText, writeJob, type Job, type WriteFailure } from "./job";
 import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./share";
-import { deletePattern, loadProfiles, readPattern, savePattern, saveProfiles, type Profile } from "./store";
+import { deletePattern, loadProfiles, readPattern, removeSkippedProfiles, savePattern, saveProfiles, type Profile } from "./store";
 import { checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
 import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
@@ -119,7 +119,7 @@ async function allKeys(): Promise<Key[] | null> {
 }
 
 async function newJob(): Promise<Job | null> {
-  const profiles = loadProfiles();
+  const { profiles } = loadProfiles();
   if (profiles.length === 0) {
     ui.say("no profiles yet. add one from profiles first.", "warn");
     return null;
@@ -549,7 +549,7 @@ async function askName(profiles: Profile[], current = "", selfId = ""): Promise<
 
 async function addProfile() {
   ui.screen("new profile");
-  const profiles = loadProfiles();
+  const { profiles } = loadProfiles();
   const name = await askName(profiles);
   if (!name) return;
   const pattern = await askPattern();
@@ -569,7 +569,7 @@ async function addProfile() {
 
 async function editProfile() {
   ui.screen("edit profile");
-  const profiles = loadProfiles();
+  const { profiles } = loadProfiles();
   const old = await pickProfile(profiles, "edit which profile");
   if (!old) return;
   const name = await askName(profiles, old.name, old.id);
@@ -604,7 +604,7 @@ async function editProfile() {
 
 async function removeProfile() {
   ui.screen("remove profile");
-  const profiles = loadProfiles();
+  const { profiles } = loadProfiles();
   const p = await pickProfile(profiles, "remove which profile");
   if (!p) return;
   if (!(await ui.confirm(`remove ${p.name}?`))) return;
@@ -621,16 +621,20 @@ async function removeProfile() {
 export async function manageProfiles() {
   while (true) {
     ui.screen("profiles");
-    const profiles = loadProfiles();
+    const { profiles, skipped } = loadProfiles();
     if (profiles.length === 0) ui.say("no profiles yet.", "dim");
     for (const p of profiles) describe(p);
+    for (const reason of skipped) ui.say(`skipped ${reason}`, "warn");
     const options = [{ name: "add a profile", value: "add" }];
     if (profiles.length) options.push({ name: "edit a profile", value: "edit" }, { name: "remove a profile", value: "remove" });
+    if (skipped.length) options.push({ name: "remove skipped entries", value: "clean" });
     const pick = await ui.choose("profiles", options);
     if (pick === "add") await addProfile();
     else if (pick === "edit") await editProfile();
     else if (pick === "remove") await removeProfile();
-    else return;
+    else if (pick === "clean") {
+      if (await ui.confirm("remove the skipped entries from settings.json?")) removeSkippedProfiles();
+    } else return;
   }
 }
 
@@ -653,7 +657,7 @@ async function askNewPassphrase(): Promise<string | null> {
 
 export async function exportFlow() {
   ui.screen("export profiles");
-  const profiles = loadProfiles();
+  const { profiles } = loadProfiles();
   if (profiles.length === 0) {
     ui.say("no profiles to export.", "warn");
     return ui.pause();
@@ -705,7 +709,7 @@ export async function importFlow() {
   }
   ui.say(`the file has ${incoming.length} profile(s):`);
   for (const s of incoming) describe({ ...s, id: "" });
-  const existing = new Set(loadProfiles().map((p) => p.name));
+  const existing = new Set(loadProfiles().profiles.map((p) => p.name));
   const clashes = incoming.filter((s) => existing.has(s.name)).map((s) => s.name);
   let replace = false;
   if (clashes.length) {
@@ -732,16 +736,18 @@ export async function importFlow() {
 
 export async function mainMenu(): Promise<void> {
   while (true) {
-    let count = 0;
+    let settings;
     try {
-      count = loadProfiles().length;
+      settings = loadProfiles();
     } catch (e) {
       ui.screen("");
       ui.say((e as Error).message, "err");
       await ui.pause("quit");
       return;
     }
-    ui.screen(`profiles: ${count}`);
+    const { profiles, skipped } = settings;
+    ui.screen(`profiles: ${profiles.length}`);
+    if (skipped.length) ui.say(`skipped ${skipped.length} invalid profile entr${skipped.length === 1 ? "y" : "ies"}. see profiles.`, "warn");
     const pick = await ui.choose("what do you want to do", [
       { name: "program a key", value: programOne },
       { name: "program multiple keys", value: programMany },
