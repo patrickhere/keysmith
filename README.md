@@ -23,6 +23,8 @@ mac and linux:
 curl -fsSL https://keysmith.hartforge.dev/install | sh
 ```
 
+when a newer release is out, keysmith offers "update now" in the menu, which closes it and reruns the installer.
+
 you can also grab the binary for your machine from the [releases page](https://github.com/patrickhere/keysmith/releases) and run it from a terminal:
 
 ```

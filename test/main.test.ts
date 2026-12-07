@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createTestRenderer } from "@opentui/core/testing";
 import { main } from "../src/main";
 import { ui } from "../src/ui";
+import { updateArgv } from "../src/update";
 import { fixture } from "./fixtures";
 
 const { close, dir, home, reset, restoreEnv, wrapper } = fixture();
@@ -141,10 +142,44 @@ test("startup shows a cached release, and renderer destruction ends the menu wai
   const screen = await createTestRenderer({ width: 120, height: 40 });
   const flow = main([], async () => screen.renderer);
   try {
-    await waitFor(screen, "keysmith 0.2.0 is out:");
+    await waitFor(screen, "keysmith 0.2.0 is out.");
   } finally {
     screen.renderer.destroy();
     ui.notice("");
   }
   expect(await flow).toBe(0);
+});
+
+test.each(["win32", "linux"] as const)("update now closes the renderer, then launches the installer on %s", async (platform) => {
+  delete process.env.KEYSMITH_NO_UPDATE_CHECK;
+  writeFileSync(join(home, "update-check.json"), JSON.stringify({ checkedAt: Date.now(), latest: "0.2.0" }));
+  const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: platform });
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const screen = await createTestRenderer({ width: 120, height: 40 });
+  let opened = false;
+  const calls: { argv: string[]; destroyed: boolean }[] = [];
+  const flow = main([], async () => screen.renderer, async (argv) => {
+    calls.push({ argv, destroyed: screen.renderer.isDestroyed });
+    return 7;
+  });
+  try {
+    await waitFor(screen, "update now (0.2.0)");
+    expect(screen.captureCharFrame()).toContain('pick "update now" in the menu');
+    screen.mockInput.pressEnter();
+    await waitFor(screen, "continue?");
+    screen.mockInput.pressEnter();
+    expect(await flow).toBe(7);
+    opened = log.mock.calls.some(([line]) => line === "opening the installer in a new window.");
+  } finally {
+    screen.renderer.destroy();
+    ui.notice("");
+    Object.defineProperty(process, "platform", original);
+    log.mockRestore();
+  }
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.destroyed).toBe(true);
+  expect(calls[0]!.argv).toEqual(updateArgv(platform));
+  expect(calls[0]!.argv.join(" ")).toContain("keysmith.hartforge.dev/install");
+  expect(opened).toBe(platform === "win32");
 });

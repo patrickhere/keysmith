@@ -4,6 +4,7 @@ import { settingsDir } from "./store";
 
 const DAY = 24 * 60 * 60 * 1000;
 const RELEASES_API = "https://api.github.com/repos/patrickhere/keysmith/releases?per_page=20";
+const INSTALL_URL = "https://keysmith.hartforge.dev/install";
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 type Cache = { checkedAt: number; latest: string | null };
 type Version = { text: string; core: number[]; pre: string[] };
@@ -79,3 +80,32 @@ export async function checkForUpdate(version: string, request: Fetch = fetch, no
     return null;
   }
 }
+
+let found: string | null = null;
+export const foundUpdate = () => found;
+export const setFoundUpdate = (version: string | null) => void (found = version);
+
+export function installCommand(platform = process.platform): string {
+  return platform === "win32" ? `irm ${INSTALL_URL} | iex` : `curl -fsSL ${INSTALL_URL} | sh`;
+}
+
+export function updateNotice(version: string, platform = process.platform): string {
+  return `keysmith ${version} is out. pick "update now" in the menu, or close keysmith and run: ${installCommand(platform)}`;
+}
+
+export function updateArgv(platform = process.platform): string[] {
+  if (platform !== "win32") return ["sh", "-c", installCommand(platform)];
+  const script = `Start-Sleep -Seconds 2; ${installCommand(platform)}; Read-Host 'press enter to close'`;
+  return ["cmd.exe", "/c", "start", "keysmith update", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script];
+}
+
+export type Launch = (argv: string[]) => Promise<number>;
+
+export const launchUpdate: Launch = async (argv) => {
+  if (process.platform === "win32") {
+    const child = Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    child.unref();
+    return 0;
+  }
+  return Bun.spawn(argv, { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
+};

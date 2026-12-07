@@ -4,7 +4,7 @@ import { render } from "@opentui/solid";
 import { mainMenu } from "./flows";
 import { purgeSettings } from "./store";
 import { App, ui } from "./ui";
-import { checkForUpdate } from "./update";
+import { checkForUpdate, type Launch, launchUpdate, setFoundUpdate, updateArgv, updateNotice } from "./update";
 import { findYkman, installPlan, parseYkmanMajor, useYkman, version } from "./ykman";
 
 // runs before the tui starts so installers get a normal terminal for their own prompts
@@ -53,7 +53,7 @@ async function ensureYkman(): Promise<boolean> {
   return true;
 }
 
-export async function main(args = process.argv, createRenderer = createCliRenderer): Promise<number> {
+export async function main(args = process.argv, createRenderer = createCliRenderer, launch: Launch = launchUpdate): Promise<number> {
   const runningVersion = process.env.KEYSMITH_VERSION ?? "dev";
   if (args.includes("--version")) {
     console.log(`keysmith ${runningVersion}`);
@@ -69,16 +69,24 @@ export async function main(args = process.argv, createRenderer = createCliRender
   const renderer = await createRenderer({ exitOnCtrlC: true });
   // ctrl+c can destroy the renderer while a flow is still waiting for input.
   const closed = new Promise<void>((resolve) => renderer.once("destroy", resolve));
+  let picked: "update" | void;
   try {
     await render(App, renderer);
-    void checkForUpdate(runningVersion).then((latest) => {
+    const check = checkForUpdate(runningVersion).then((latest) => {
       if (!latest) return;
-      const release = latest.split("+")[0]!.includes("-") ? `tag/v${latest}` : "latest";
-      ui.notice(`keysmith ${latest} is out: https://github.com/patrickhere/keysmith/releases/${release}`);
+      setFoundUpdate(latest);
+      ui.notice(updateNotice(latest));
     }).catch(() => {});
-    await Promise.race([mainMenu(), closed]);
+    // a cached answer lands in time for the first menu, a slow fetch only shows up as the notice
+    await Promise.race([check, Bun.sleep(500)]);
+    picked = await Promise.race([mainMenu(), closed]);
   } finally {
     renderer.destroy();
+    setFoundUpdate(null);
+  }
+  if (picked === "update") {
+    if (process.platform === "win32") console.log("opening the installer in a new window.");
+    return launch(updateArgv());
   }
   return 0;
 }

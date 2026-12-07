@@ -8,6 +8,7 @@ import { loadProfiles, purgeSettings, saveProfiles, settingsFile, type Profile }
 import { App, ui } from "../src/ui";
 import { device, readDevices, touch, writeDevices, type Slot } from "./devices";
 import { fixture } from "./fixtures";
+import { setFoundUpdate } from "../src/update";
 
 const { calls, close, dir, home, reset, restoreEnv, wrapper } = fixture();
 const keychain = new Map<string, string>();
@@ -586,4 +587,27 @@ test("the update notice stays under the title when the screen changes", async ()
     expect(rows[rows.findIndex((line) => line.includes(title)) + 1]).toContain(notice);
   }
   ui.notice("");
+});
+
+test("update now is first only when a newer version is known, and no goes back to the menu", async () => {
+  seed();
+  const flow = mainMenu();
+  expect(await until(menu)).not.toContain("update now");
+  await pick(menu, 8);
+  await flow;
+  setFoundUpdate("0.2.0");
+  try {
+    const again = mainMenu();
+    const shown = await until("update now (0.2.0)");
+    expect(shown.indexOf("update now (0.2.0)")).toBeLessThan(shown.indexOf("program a key"));
+    await pick(menu);
+    await until("keysmith will close and install 0.2.0. your profiles stay. continue?");
+    await pick("continue?", 1);
+    expect(await until("update now (0.2.0)")).toContain(menu);
+    await pick(menu);
+    await pick("continue?");
+    expect(await again).toBe("update");
+  } finally {
+    setFoundUpdate(null);
+  }
 });

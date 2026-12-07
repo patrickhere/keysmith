@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkForUpdate } from "../src/update";
+import { checkForUpdate, updateArgv, updateNotice } from "../src/update";
 
 const day = 24 * 60 * 60 * 1000;
 const checkedAt = Date.UTC(2026, 0, 1);
@@ -131,4 +131,18 @@ test("a non-empty opt-out skips the check and an empty one allows it", async () 
   expect(existsSync(cache)).toBe(false);
   process.env.KEYSMITH_NO_UPDATE_CHECK = "";
   expect(await checkForUpdate("0.1.0", request, now)).toBe("0.1.1");
+});
+
+test.each([
+  ["win32", "irm https://keysmith.hartforge.dev/install | iex"],
+  ["linux", "curl -fsSL https://keysmith.hartforge.dev/install | sh"],
+  ["darwin", "curl -fsSL https://keysmith.hartforge.dev/install | sh"],
+] as const)("notice and installer argv on %s", (platform, command) => {
+  expect(updateNotice("0.2.0", platform)).toBe(`keysmith 0.2.0 is out. pick "update now" in the menu, or close keysmith and run: ${command}`);
+  const argv = updateArgv(platform);
+  if (platform === "win32") {
+    expect(argv.slice(0, 5)).toEqual(["cmd.exe", "/c", "start", "keysmith update", "powershell.exe"]);
+    expect(argv.at(-1)).toContain("Start-Sleep");
+    expect(argv.at(-1)).toContain("https://keysmith.hartforge.dev/install");
+  } else expect(argv).toEqual(["sh", "-c", command]);
 });

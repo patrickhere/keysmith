@@ -6,7 +6,7 @@ import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./sh
 import { checkKeychain, deletePattern, loadProfiles, readPattern, removeSkippedProfiles, savePattern, saveProfiles, settingsFile, type Profile } from "./store";
 import { checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
-import { readUpdateCache } from "./update";
+import { foundUpdate, readUpdateCache } from "./update";
 import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, parseYkmanMajor, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
 
 const PRESS_CHOICES = [
@@ -786,7 +786,7 @@ export async function importFlow() {
   await ui.pause();
 }
 
-export async function mainMenu(): Promise<void> {
+export async function mainMenu(): Promise<"update" | void> {
   while (true) {
     let settings;
     try {
@@ -802,7 +802,9 @@ export async function mainMenu(): Promise<void> {
     if (skipped.length) ui.say(`skipped ${skipped.length} invalid profile entr${skipped.length === 1 ? "y" : "ies"}. see profiles.`, "warn");
     const firstRun = !profiles.length && !skipped.length;
     if (firstRun) ui.say("no profiles yet. import a file from a teammate, or make your own.");
-    const pick = await ui.choose<(() => Promise<void>) | "quit">("what do you want to do", [
+    const newer = foundUpdate();
+    const pick = await ui.choose<(() => Promise<void>) | "quit" | "update">("what do you want to do", [
+      ...(newer ? [{ name: `update now (${newer})`, value: "update" as const }] : []),
       ...(firstRun ? [
         { name: "import a shared file", value: importFlow },
         { name: "add a profile", value: addProfile },
@@ -819,6 +821,10 @@ export async function mainMenu(): Promise<void> {
     ]);
     if (pick === "quit") return;
     if (pick === null) continue;
+    if (pick === "update") {
+      if (await ui.confirm(`keysmith will close and install ${newer}. your profiles stay. continue?`, true)) return "update";
+      continue;
+    }
     try {
       await pick();
     } catch (e) {
