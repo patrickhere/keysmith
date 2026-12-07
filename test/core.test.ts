@@ -1,40 +1,19 @@
-import { beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildJob, writeJob, type Job } from "../src/job";
 import { loadProfiles, removeSkippedProfiles, saveProfiles, type Profile } from "../src/store";
 import { checkPattern, checkPresses, fill, isTypeable, placeholders, staticLength } from "../src/text";
-import { deleteSlot, enableOtp, listKeys, otpStatus, parseOtpStatus, parseYkmanMajor, slotStatus, useYkman, YKMAN_TIMEOUT } from "../src/ykman";
+import { deleteSlot, enableOtp, findYkman, installPlan, listKeys, otpStatus, parseOtpStatus, parseYkmanMajor, run, slotStatus, YKMAN_TIMEOUT } from "../src/ykman";
+import { device, touch, writeDevices } from "./devices";
+import { fixture } from "./fixtures";
 
-const dir = mkdtempSync(join(tmpdir(), "keysmith-test-"));
-const log = join(dir, "calls.log");
-const wrapper = join(dir, "ykman");
-const otpFile = join(dir, "otp");
-writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fake-ykman.ts")}" "$@"\n`);
-chmodSync(wrapper, 0o755);
-useYkman(wrapper);
-process.env.FAKE_YKMAN_LOG = log;
-process.env.KEYSMITH_HOME = join(dir, "home");
-
-function calls(): { args: string[]; stdin: string }[] {
-  try {
-    return readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  } catch {
-    return [];
-  }
-}
+const { calls, close, home, reset, restoreEnv, wrapper } = fixture();
+beforeEach(reset);
+afterEach(restoreEnv);
+afterAll(close);
 
 const profile: Profile = { id: "p1", name: "test", username: "admin", short: "password", long: "login", enter: true };
-
-beforeEach(() => {
-  rmSync(log, { force: true });
-  rmSync(otpFile, { force: true });
-  delete process.env.FAKE_YKMAN_FAIL_SLOT;
-  delete process.env.FAKE_YKMAN_OTP;
-  process.env.FAKE_YKMAN_KEYS = "111";
-  process.env.FAKE_YKMAN_OTP_STATE = otpFile;
-});
 
 describe("text", () => {
   test("placeholders are found once each, in order", () => {
@@ -103,12 +82,14 @@ describe("jobs", () => {
   });
 
   test("a failed long press says the short press was already written", async () => {
-    process.env.FAKE_YKMAN_FAIL_SLOT = "2";
+    writeDevices([device("111", { failSlot: 2 })]);
     const job = buildJob(profile, "abc", {}) as Job;
     expect(await writeJob(job, "111")).toEqual({
       message: expect.stringContaining("short press was written but the long press failed"),
       recover: true,
     });
+    expect(touch("111", 1)).toBe("abc\r");
+    expect(touch("111", 2)).toBe("");
   });
 
   test("a timeout on the first press still needs recovery", async () => {
@@ -128,7 +109,7 @@ describe("ykman", () => {
   });
 
   test("lists keys and counts ones without a serial", async () => {
-    process.env.FAKE_YKMAN_KEYS = "111,222,noserial";
+    writeDevices([device(), device("222"), device(null)]);
     expect(await listKeys()).toEqual({
       keys: [
         { serial: "111", model: "YubiKey 5 NFC (5.4.3)" },
@@ -140,7 +121,7 @@ describe("ykman", () => {
   });
 
   test("counts FIDO-only access denied lines separately", async () => {
-    process.env.FAKE_YKMAN_KEYS = "111,denied,noserial";
+    writeDevices([device(), device("222", { model: "YubiKey", denied: true }), device(null)]);
     expect(await listKeys()).toEqual({
       keys: [{ serial: "111", model: "YubiKey 5 NFC (5.4.3)" }],
       total: 3,
@@ -149,6 +130,7 @@ describe("ykman", () => {
   });
 
   test("reads slot status", async () => {
+    writeDevices([device("111", { slots: { 1: { text: "old", enter: true }, 2: null } })]);
     expect(await slotStatus("111")).toEqual(["programmed", "empty"]);
   });
 
@@ -179,7 +161,7 @@ describe("ykman", () => {
   });
 
   test("enables USB OTP and checks the key is back before returning", async () => {
-    process.env.FAKE_YKMAN_OTP = "disabled";
+    writeDevices([device("111", { otp: "Disabled" })]);
     expect(await otpStatus("111")).toBe("disabled");
     expect(await enableOtp("111")).toEqual({ status: "enabled" });
     expect(await otpStatus("111")).toBe("enabled");
@@ -193,7 +175,7 @@ describe("ykman", () => {
   });
 
   test("distinguishes locked config and accepts the correct lock code", async () => {
-    process.env.FAKE_YKMAN_OTP = "locked";
+    writeDevices([device("111", { otp: "Disabled", lockCode: "0123456789abcdef0123456789abcdef" })]);
     expect(await otpStatus("111")).toBe("disabled");
     expect(await enableOtp("111")).toEqual({ status: "locked" });
     expect(await enableOtp("111", "99999999999999999999999999999999")).toEqual({ status: "wrong-code" });
@@ -205,18 +187,173 @@ describe("ykman", () => {
     expect(await deleteSlot("111", 2)).toBeNull();
     expect(calls()[0]!.args).toEqual(["--device", "111", "otp", "delete", "--force", "2"]);
   });
+
+  test("redacts repeated secrets in both streams and ignores empty redactions", async () => {
+    expect(await run(["echo"], "fixture phrase:fixture phrase\n", ["", "fixture phrase"])).toEqual({
+      code: 0, out: "****:****", err: "****:****",
+    });
+  });
+
+  test("kills a sleeping ykman and reports the timeout", async () => {
+    expect(await run(["sleep"], undefined, [], 800)).toEqual({ code: 1, out: "", err: YKMAN_TIMEOUT });
+    expect(calls()[0]?.args).toEqual(["sleep"]);
+  });
+
+  test("findYkman prefers the override to a real PATH match", () => {
+    const { PATH, KEYSMITH_YKMAN } = process.env;
+    try {
+      process.env.PATH = join(wrapper, "..");
+      process.env.KEYSMITH_YKMAN = "/explicit/ykman";
+      expect(findYkman()).toBe("/explicit/ykman");
+      delete process.env.KEYSMITH_YKMAN;
+      expect(findYkman()).toBe(wrapper);
+    } finally {
+      process.env.PATH = PATH;
+      if (KEYSMITH_YKMAN !== undefined) process.env.KEYSMITH_YKMAN = KEYSMITH_YKMAN;
+      else delete process.env.KEYSMITH_YKMAN;
+    }
+  });
+
+  test("findYkman falls back to the user's pipx bin directory", () => {
+    const bin = join(home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "ykman"), "");
+    const source = `import { findYkman } from "./src/ykman"; console.log(findYkman())`;
+    const result = Bun.spawnSync([process.execPath, "-e", source], {
+      env: { ...process.env, HOME: home, PATH: home, KEYSMITH_YKMAN: undefined },
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString().trim()).toBe(join(bin, "ykman"));
+  });
+
+  test("install plans choose the platform's package manager and pin ykman where supported", () => {
+    const which = spyOn(Bun, "which").mockImplementation((tool) => `/tools/${tool}`);
+    try {
+      expect(installPlan("win32").command).toEqual([
+        "winget", "install", "--id", "Yubico.YubiKeyManagerCLI", "-e", "--version", "5.9.2",
+        "--accept-package-agreements", "--accept-source-agreements",
+      ]);
+      expect(installPlan("darwin").command).toEqual(["/tools/brew", "install", "ykman"]);
+      expect(installPlan("linux").command).toEqual(["/tools/pipx", "install", "yubikey-manager==5.9.2"]);
+      which.mockReturnValue(null);
+      expect(installPlan("win32")).toMatchObject({ command: null, manual: expect.stringContaining("5.9.2 .msi") });
+      expect(installPlan("linux")).toEqual({ command: null, manual: 'run: pipx install "yubikey-manager==5.9.2"' });
+      expect(installPlan("darwin").manual).toContain("5.9.2 .pkg");
+    } finally {
+      which.mockRestore();
+    }
+  });
+});
+
+describe("virtual ykman contract", () => {
+  test("lists by serial, errors on ambiguous targeting, and accepts the long device option after the command", async () => {
+    writeDevices([device(), device("222"), device(null, { model: "YubiKey 4", firmware: "4.3.7" })]);
+    expect(await run(["list", "--serials"])).toEqual({ code: 0, out: "111\n222", err: "" });
+    const { code, err } = await run(["otp", "info"]);
+    expect(code).toBe(1);
+    expect(err).toBe([
+      "Multiple YubiKeys detected:",
+      "- YubiKey 5 NFC (5.4.3) [OTP+FIDO+CCID] Serial: 111",
+      "- YubiKey 5 NFC (5.4.3) [OTP+FIDO+CCID] Serial: 222",
+      "- YubiKey 4 (4.3.7) [OTP+FIDO+CCID]",
+      "ERROR: Use --device SERIAL to specify which one to use.",
+    ].join("\n"));
+    expect(await run(["otp", "info", "--device", "222"])).toEqual({ code: 0, out: "Slot 1: empty\nSlot 2: empty", err: "" });
+    expect((await run(["--device", "999", "info"])).err).toBe(
+      "ERROR: Failed connecting to a YubiKey with serial: 999.\nMake sure the application has the required permissions.",
+    );
+  });
+
+  test("info renders the form factor, a missing serial, and the separate USB and NFC capability columns", async () => {
+    writeDevices([device(null, { formFactor: "Keychain (USB-C)", otp: "Disabled" })]);
+    expect(await run(["info"])).toEqual({
+      code: 0,
+      out: [
+        "Device type: YubiKey 5 NFC",
+        "Firmware version: 5.4.3",
+        "Form factor: Keychain (USB-C)",
+        "Enabled USB interfaces: FIDO, CCID",
+        "NFC transport is enabled",
+        "",
+        "Applications\tUSB     \tNFC    ",
+        "Yubico OTP  \tDisabled\tEnabled",
+        "FIDO U2F    \tEnabled \tEnabled",
+        "FIDO2       \tEnabled \tEnabled",
+        "OATH        \tEnabled \tEnabled",
+        "PIV         \tEnabled \tEnabled",
+        "OpenPGP     \tEnabled \tEnabled",
+        "YubiHSM Auth\tEnabled \tEnabled",
+      ].join("\n"),
+      err: "",
+    });
+  });
+
+  test("static accepts tabs and printable US characters, applies enter flags, and leaves other devices alone", async () => {
+    writeDevices([device(), device("222")]);
+    const text = "a\t!\"# $%&'()*+,-./:;<=>?@[\\]^_`{|}~9Z";
+    const result = await run(["--device", "222", "otp", "static", "--force", "--keyboard-layout", "US", "--no-enter", "1"], text + "\n");
+    expect(result).toEqual({ code: 0, out: "Static password stored in slot 1.", err: "" });
+    expect(touch("222", 1)).toBe(text);
+    expect(touch("111", 1)).toBe("");
+    expect((await run(["--device", "222", "otp", "delete", "--force", "1"])).out).toBe("Configuration slot 1 deleted.");
+    expect(touch("222", 1)).toBe("");
+  });
+
+  test("static uses the source's distinct positional, stdin, and scancode errors", async () => {
+    const command = ["otp", "static", "--force", "--keyboard-layout", "US", "1"];
+    const over = "x".repeat(39);
+    expect(await run([...command, over])).toEqual({
+      code: 1, out: "", err: "ERROR: Password too long (maximum length is 38 characters).",
+    });
+    expect(await run(command, over + "\n")).toEqual({ code: 1, out: "", err: "ERROR: Password is too long" });
+    expect(await run(command, "café\n")).toEqual({ code: 1, out: "", err: "ERROR: Unsupported character: é" });
+    expect(touch("111", 1)).toBe("");
+    expect((await run(command, over.slice(1) + "\n")).code).toBe(0);
+    expect(touch("111", 1)).toBe(over.slice(1) + "\r");
+  });
+
+  test("unforced overwrite and delete require confirmation and preserve data on abort", async () => {
+    const command = ["otp", "static", "--keyboard-layout", "US", "1"];
+    await run(command, "old\n");
+    expect(await run(command, "new\nn\n")).toEqual({
+      code: 1, out: "", err: "Slot 1 is already configured. Overwrite configuration? [y/N]:Aborted!",
+    });
+    expect(touch("111", 1)).toBe("old\r");
+    expect((await run(["otp", "delete", "2"])).err).toBe("ERROR: Not possible to delete an empty slot.");
+    expect((await run(["otp", "delete", "1"], "yes\n")).out).toBe("Configuration slot 1 deleted.");
+    expect(touch("111", 1)).toBe("");
+  });
+
+  test("USB config prints reboot only when interfaces change and persists OTP only after a valid lock code", async () => {
+    const lock = "0123456789abcdef0123456789abcdef";
+    writeDevices([device("111", { otp: "Disabled", lockCode: lock })]);
+    const command = ["config", "usb", "--enable", "OTP", "--force"];
+    const changes = "USB configuration changes:\n  Enable Yubico OTP";
+    const reboot = `${changes}\n  The YubiKey will reboot`;
+    expect(await run(command)).toEqual({
+      code: 1, out: reboot, err: "ERROR: Configuration is locked - supply the --lock-code option.",
+    });
+    expect((await run([...command, "--lock-code", "invalid"])).err).toBe("ERROR: Lock code has the wrong format.");
+    expect((await run([...command, "--lock-code", "f".repeat(32)])).err).toBe("ERROR: Failed to configure USB applications.");
+    expect(await otpStatus("111")).toBe("disabled");
+    expect(await run([...command, "--lock-code", lock])).toEqual({
+      code: 0, out: `${reboot}\nUSB application configuration updated.`, err: "",
+    });
+    expect((await run([...command, "--lock-code", lock])).out).toBe(`${changes}\nUSB application configuration updated.`);
+    expect(await otpStatus("111")).toBe("enabled");
+  });
 });
 
 describe("store", () => {
   test("profiles round trip and nothing secret is in the file", () => {
     saveProfiles([profile]);
     expect(loadProfiles()).toEqual({ profiles: [profile], skipped: [] });
-    const raw = readFileSync(join(dir, "home", "settings.json"), "utf8");
+    const raw = readFileSync(join(home, "settings.json"), "utf8");
     expect(raw).not.toContain("secret");
   });
 
   test("skips a bad entry and keeps it until cleanup is requested", () => {
-    const path = join(dir, "home", "settings.json");
+    const path = join(home, "settings.json");
     const bad = { ...profile, id: "bad", name: "broken", short: "invalid" };
     const good = { ...profile, extra: "keep this on cleanup" };
     const settings = { version: 1, extra: "keep this too", profiles: [good, bad] };
@@ -234,7 +371,7 @@ describe("store", () => {
   });
 
   test("a damaged file is reported, not silently reset", () => {
-    writeFileSync(join(dir, "home", "settings.json"), "{ nope");
+    writeFileSync(join(home, "settings.json"), "{ nope");
     expect(() => loadProfiles()).toThrow("looks damaged");
   });
 });

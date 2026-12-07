@@ -52,28 +52,33 @@ async function ensureYkman(): Promise<boolean> {
   return true;
 }
 
-const runningVersion = process.env.KEYSMITH_VERSION ?? "dev";
-if (process.argv.includes("--version")) {
-  console.log(`keysmith ${runningVersion}`);
-  process.exit(0);
+export async function main(args = process.argv, createRenderer = createCliRenderer): Promise<number> {
+  const runningVersion = process.env.KEYSMITH_VERSION ?? "dev";
+  if (args.includes("--version")) {
+    console.log(`keysmith ${runningVersion}`);
+    return 0;
+  }
+
+  if (!(await ensureYkman())) {
+    if (process.platform === "win32") prompt("press enter to close");
+    return 1;
+  }
+
+  const renderer = await createRenderer({ exitOnCtrlC: true });
+  // ctrl+c can destroy the renderer while a flow is still waiting for input.
+  const closed = new Promise<void>((resolve) => renderer.once("destroy", resolve));
+  try {
+    await render(App, renderer);
+    void checkForUpdate(runningVersion).then((latest) => {
+      if (!latest) return;
+      const release = latest.split("+")[0]!.includes("-") ? `tag/v${latest}` : "latest";
+      ui.notice(`keysmith ${latest} is out: https://github.com/patrickhere/keysmith/releases/${release}`);
+    }).catch(() => {});
+    await Promise.race([mainMenu(), closed]);
+  } finally {
+    renderer.destroy();
+  }
+  return 0;
 }
 
-if (!(await ensureYkman())) {
-  if (process.platform === "win32") prompt("press enter to close");
-  process.exit(1);
-}
-
-const renderer = await createCliRenderer({ exitOnCtrlC: true });
-// ctrl+c destroys the renderer while a flow may still be waiting, so exit from here
-renderer.on("destroy", () => process.exit(0));
-try {
-  await render(App, renderer);
-  void checkForUpdate(runningVersion).then((latest) => {
-    if (!latest) return;
-    const release = latest.split("+")[0]!.includes("-") ? `tag/v${latest}` : "latest";
-    ui.notice(`keysmith ${latest} is out: https://github.com/patrickhere/keysmith/releases/${release}`);
-  }).catch(() => {});
-  await mainMenu();
-} finally {
-  renderer.destroy();
-}
+if (import.meta.main) process.exit(await main());

@@ -19,7 +19,7 @@ let ykmanPath: string | null = null;
 
 export function findYkman(): string | null {
   if (process.env.KEYSMITH_YKMAN) return process.env.KEYSMITH_YKMAN;
-  const onPath = Bun.which("ykman");
+  const onPath = Bun.which("ykman", { PATH: process.env.PATH });
   if (onPath) return onPath;
   const candidates: string[] = [];
   if (process.platform === "win32") {
@@ -180,15 +180,15 @@ export async function deleteSlot(serial: string, slot: 1 | 2): Promise<string | 
 
 export type InstallPlan = { command: string[] | null; manual: string };
 
-export function installPlan(): InstallPlan {
-  if (process.platform === "win32") {
+export function installPlan(platform = process.platform): InstallPlan {
+  if (platform === "win32") {
     const command = ["winget", "install", "--id", "Yubico.YubiKeyManagerCLI", "-e", "--version", "5.9.2"];
     return {
       command: Bun.which("winget") ? [...command, "--accept-package-agreements", "--accept-source-agreements"] : null,
       manual: `run: ${command.join(" ")}\nor download the 5.9.2 .msi from https://github.com/Yubico/yubikey-manager/releases`,
     };
   }
-  if (process.platform === "darwin") {
+  if (platform === "darwin") {
     const brew = Bun.which("brew") ?? (existsSync("/opt/homebrew/bin/brew") ? "/opt/homebrew/bin/brew" : null);
     return {
       command: brew ? [brew, "install", "ykman"] : null,

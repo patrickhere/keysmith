@@ -1,439 +1,552 @@
-import { afterAll, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { testRender } from "@opentui/solid";
-import * as realStore from "../src/store";
+import { checkKeys, exportFlow, importFlow, mainMenu, manageProfiles, programMany, programOne, wipe } from "../src/flows";
+import { encryptExport } from "../src/share";
+import { loadProfiles, saveProfiles, settingsFile, type Profile } from "../src/store";
+import { App, ui } from "../src/ui";
+import { device, readDevices, touch, writeDevices, type Slot } from "./devices";
+import { fixture } from "./fixtures";
 
-const dir = mkdtempSync(join(tmpdir(), "keysmith-ui-"));
-const log = join(dir, "calls.log");
-const wrapper = join(dir, "ykman");
-writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fake-ykman.ts")}" "$@"\n`);
-chmodSync(wrapper, 0o755);
-process.env.FAKE_YKMAN_LOG = log;
-process.env.FAKE_YKMAN_KEYS = "111";
-process.env.KEYSMITH_HOME = join(dir, "home");
-
-// the test box has no keyring daemon, so the keychain is swapped for a map
+const { calls, close, dir, home, reset, restoreEnv, wrapper } = fixture();
 const keychain = new Map<string, string>();
 const secrets = Bun.secrets;
 const account = ({ service, name }: { service: string; name: string }) => service === "keysmith" ? name : `${service}:${name}`;
-Object.assign(Bun, {
-  secrets: {
-    set: async (entry: Parameters<typeof secrets.set>[0]) => void keychain.set(account(entry), entry.value),
-    get: async (entry: Parameters<typeof secrets.get>[0]) => keychain.get(account(entry)) ?? null,
-    delete: async (entry: Parameters<typeof secrets.delete>[0]) => keychain.delete(account(entry)),
-  } satisfies typeof secrets,
+const fakeSecrets: typeof secrets = {
+  set: async (entry) => void keychain.set(account(entry), entry.value),
+  get: async (entry) => keychain.get(account(entry)) ?? null,
+  delete: async (entry) => keychain.delete(account(entry)),
+};
+const screen = await testRender(() => <App />, { width: 120, height: 48 });
+const input = screen.mockInput;
+const password = "Sample321";
+const oldProgram = { text: "old", enter: true };
+const profile: Profile = { id: "p1", name: "client a", username: "", short: "password", long: "none", enter: false };
+const menu = "what do you want to do";
+const lockCode = "0123456789abcdef0123456789abcdef";
+const passphrase = "fixture export passphrase";
+
+beforeEach(() => {
+  reset();
+  keychain.clear();
+  Object.assign(Bun, { secrets: fakeSecrets });
 });
 
-const { App, ui: appUi } = await import("../src/ui");
-const { mainMenu, programMany, programOne } = await import("../src/flows");
-const { useYkman } = await import("../src/ykman");
-useYkman(wrapper);
-
-const ui = await testRender(() => <App />, { width: 120, height: 40 });
-afterAll(() => {
-  ui.renderer.destroy();
+afterEach(() => {
+  restoreEnv();
   Object.assign(Bun, { secrets });
 });
 
-async function frame(): Promise<string> {
-  await Bun.sleep(80);
-  await ui.renderOnce();
-  return ui.captureCharFrame();
+afterAll(() => {
+  screen.renderer.destroy();
+  close();
+});
+
+function seed(overrides: Partial<Profile> = {}, pattern = password) {
+  saveProfiles([{ ...profile, ...overrides }]);
+  keychain.set(profile.id, pattern);
 }
 
-async function until(text: string): Promise<string> {
-  for (let i = 0; i < 50; i++) {
-    const f = await frame();
-    if (f.includes(text)) return f;
-  }
+async function frame() {
+  await screen.renderOnce();
+  return screen.captureCharFrame();
+}
+
+async function until(text: string, exact = false): Promise<string> {
+  const deadline = Date.now() + 4000;
+  do {
+    const result = await frame();
+    if (exact ? result.split("\n").some((line) => line.trim() === text) : result.includes(text)) return result;
+    await Bun.sleep(20);
+  } while (Date.now() < deadline);
   throw new Error(`never saw "${text}" in:\n${await frame()}`);
 }
 
-async function enter() {
-  ui.mockInput.pressEnter();
-  await frame();
+async function pick(label: string, index = 0) {
+  await until(label, label === "done" || label === "back");
+  for (let i = 0; i < index; i++) input.pressArrow("down");
+  input.pressEnter();
 }
 
-async function type(text: string) {
-  await ui.mockInput.typeText(text);
-  await enter();
+async function type(label: string, text: string) {
+  await until(label);
+  await input.typeText(text);
+  input.pressEnter();
 }
 
-async function down(n: number) {
-  for (let i = 0; i < n; i++) ui.mockInput.pressArrow("down");
-  await frame();
+async function finish(flow: Promise<unknown>) {
+  await pick("done");
+  await flow;
 }
 
-test("first run offers import and add, then a new profile can program and test both presses", async () => {
-  mkdirSync(join(dir, "home"), { recursive: true });
+async function program() {
+  const flow = programOne();
+  await pick("which profile");
+  await pick("overwrite the short press", 1);
+  return { flow };
+}
+
+async function feedTouch(serial: string, slot: Slot, submit = true) {
+  const output = touch(serial, slot);
+  for (const part of output.split(/([\t\r\n])/)) {
+    if (part === "\t") input.pressTab();
+    else if (part === "\r" || part === "\n") {
+      if (submit) input.pressEnter();
+    } else if (part) await input.typeText(part);
+  }
+}
+
+test("first run offers import and add, then programs and verifies both presses on an empty key", async () => {
   const flow = mainMenu();
   const welcome = await until("no profiles yet. import a file from a teammate, or make your own.");
   expect(welcome.indexOf("import a shared file")).toBeLessThan(welcome.indexOf("add a profile"));
-  expect(welcome.indexOf("add a profile")).toBeLessThan(welcome.indexOf("program a key"));
-  await enter();
+  await pick(menu);
   await until("path to the .keysmith file");
-  ui.mockInput.pressEscape();
-  await until("add a profile");
-  await down(1);
-  await enter();
+  input.pressEscape();
+  await pick(menu, 1);
 
-  await until("profile name");
-  await type("client a");
-  await until("password");
-  await ui.mockInput.typeText("Gate{vlan}#");
-  const masked = await frame();
-  expect(masked).toContain("***********");
-  expect(masked).not.toContain("Gate{vlan}");
-  ui.mockInput.pressTab();
-  expect(await frame()).toContain("Gate{vlan}#");
-  ui.mockInput.pressTab();
-  expect(await frame()).not.toContain("Gate{vlan}");
-  await enter();
-  await until("type it again");
-  await type("Gate{vlan}#");
-  await until("username");
-  await type("admin");
-  await until("short press types");
-  await enter();
-  await until("long press");
-  await enter();
-  await until("press enter after typing");
-  await enter();
-  expect(await until("saved client a.")).toContain("saved client a.");
-  await enter();
+  await type("profile name", "client a");
+  await until("tab shows what you type");
+  await input.typeText("Gate{vlan}#");
+  expect(await until("***********")).not.toContain("Gate{vlan}");
+  input.pressTab();
+  expect(await until("tab hides it")).toContain("Gate{vlan}#");
+  input.pressTab();
+  expect(await until("tab shows what you type")).not.toContain("Gate{vlan}");
+  input.pressEnter();
+  await type("type it again", "Gate{vlan}#");
+  await type("username (blank for none)", "admin");
+  await pick("short press types");
+  await pick("long press (hold about 3 seconds) types");
+  await pick("press enter after typing");
+  await until("saved client a.");
+  await pick("done");
 
-  expect(await until("what do you want to do")).not.toContain("import a shared file");
-  await enter();
-  await until("found YubiKey 5 NFC (5.4.3), serial 111");
-  await until("which profile");
-  await enter();
-  await until("value for {vlan}");
-  await type("1234");
-  const confirm = await until("overwrite the short press (programmed) and the long press (empty) on YubiKey 5 NFC (5.4.3), serial 111?");
-  expect(confirm).toContain("serial 111 already has something on it. a yubikey can't show what, so this can't be undone.");
-  await down(1);
-  await enter();
-  const done = await until("YubiKey 5 NFC (5.4.3), serial 111 is done");
-  expect(done).not.toContain("Gate1234");
-
-  const writes = readFileSync(log, "utf8")
-    .trim()
-    .split("\n")
-    .map((l) => JSON.parse(l))
-    .filter((c) => c.args.includes("static"));
-  expect(writes.map((c) => c.stdin)).toEqual(["Gate1234#\n", "admin\tGate1234#\n"]);
+  expect(await until(menu)).not.toContain("import a shared file");
+  await pick(menu);
+  await pick("which profile");
+  await type("value for {vlan}", "");
+  await until("it needs a value.");
+  await type("value for {vlan}", "1234");
+  expect(await until("overwrite the short press (empty) and the long press (empty)")).not.toContain("already has something");
+  await pick("overwrite the short press", 1);
+  expect(await until("test the key now?")).not.toContain("Gate1234");
+  expect(readDevices()[0]?.slots).toEqual({
+    1: { text: "Gate1234#", enter: true },
+    2: { text: "admin\tGate1234#", enter: true },
+  });
   expect(keychain.size).toBe(1);
-  expect(readFileSync(join(dir, "home", "settings.json"), "utf8")).not.toContain("Gate");
+  expect(readFileSync(settingsFile(), "utf8")).not.toContain("Gate");
 
-  await until("test the key now?");
-  await enter();
+  await pick("test the key now?");
   await until("short press: touch the key briefly");
-  await ui.mockInput.typeText("Gate1234#");
-  const short = await frame();
-  expect(short).toContain(".........");
-  expect(short).not.toContain("Gate1234#");
-  await enter();
+  await feedTouch("111", 1, false);
+  expect(await until(".........")).not.toContain("Gate1234");
+  input.pressEnter();
   await until("long press: hold the key about 3 seconds");
-  await ui.mockInput.typeText("admin");
-  ui.mockInput.pressTab();
-  await ui.mockInput.typeText("Gate1234#");
-  const long = await frame();
-  expect(long).toContain("...............");
-  expect(long).not.toContain("Gate1234#");
-  await enter();
+  await feedTouch("111", 2);
   const tested = await until("long press: matches");
   expect(tested).toContain("short press: matches");
-  expect(tested).not.toContain("Gate1234#");
+  expect(tested).not.toContain("Gate1234");
 
-  await enter();
-  await until("what do you want to do");
-  ui.mockInput.pressEscape();
+  await pick("done");
+  await pick(menu, 8);
   await flow;
-}, 30000);
-
-test.each([
-  { label: "before writing", infoUnavailable: false },
-  { label: "after a connection-type error", infoUnavailable: true },
-])("turns otp back on $label and programs the key", async ({ infoUnavailable }) => {
-  const otpFile = join(dir, "otp");
-  rmSync(log, { force: true });
-  rmSync(otpFile, { force: true });
-  process.env.FAKE_YKMAN_OTP = "disabled";
-  process.env.FAKE_YKMAN_OTP_STATE = otpFile;
-  process.env.FAKE_YKMAN_SLOTS = "empty,empty";
-  if (infoUnavailable) process.env.FAKE_YKMAN_INFO_UNAVAILABLE = "1";
-  realStore.saveProfiles([{ id: "otp-test", name: "otp test", username: "", short: "password", long: "none", enter: false }]);
-  keychain.set("otp-test", "Example123");
-  try {
-    const flow = programOne();
-    await until("which profile");
-    await enter();
-    await until("overwrite the short press");
-    await down(1);
-    await enter();
-    expect(await until("turn otp back on?")).toContain("otp is turned off on YubiKey 5 NFC (5.4.3), serial 111.");
-    await enter();
-    expect(await until("serial 111 is done")).not.toContain("Example123");
-    const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    expect(calls.map((c) => c.args.slice(2)).filter((args) => (args[0] === "otp" && args[1] !== "info") || args[0] === "config")).toEqual([
-      ...(infoUnavailable ? [["otp", "static", "--force", "--keyboard-layout", "US", "--no-enter", "1"]] : []),
-      ["config", "usb", "--enable", "OTP", "--force"],
-      ["otp", "static", "--force", "--keyboard-layout", "US", "--no-enter", "1"],
-    ]);
-    await until("test the key now?");
-    await down(1);
-    await enter();
-    await enter();
-    await flow;
-  } finally {
-    delete process.env.FAKE_YKMAN_OTP;
-    delete process.env.FAKE_YKMAN_OTP_STATE;
-    delete process.env.FAKE_YKMAN_SLOTS;
-    delete process.env.FAKE_YKMAN_INFO_UNAVAILABLE;
-    keychain.delete("otp-test");
-  }
-}, 15000);
-
-test("swap mode asks before overwriting a programmed slot and goes straight through on an empty target", async () => {
-  rmSync(log, { force: true });
-  realStore.saveProfiles([{ id: "swap-test", name: "swap test", username: "", short: "password", long: "none", enter: false }]);
-  keychain.set("swap-test", "Sample321");
-  try {
-    const flow = programMany();
-    await down(1);
-    await enter();
-    await until("which profile");
-    await enter();
-    await until("plug in the next key");
-    await enter();
-    await until("serial 111 already has something on it. overwrite it?");
-    await enter();
-    await until("plug in the next key");
-    process.env.FAKE_YKMAN_KEYS = "222";
-    process.env.FAKE_YKMAN_SLOTS = "empty,programmed";
-    await enter();
-    await until("serial 222 is done");
-    await until("test the key now?");
-    await down(1);
-    await enter();
-    await until("plug in the next key");
-    await down(1);
-    await enter();
-    await until("programmed: 1");
-    await enter();
-    await flow;
-    const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    expect(calls.filter((c) => c.args.includes("static")).map((c) => c.args[1])).toEqual(["222"]);
-  } finally {
-    process.env.FAKE_YKMAN_KEYS = "111";
-    delete process.env.FAKE_YKMAN_SLOTS;
-    keychain.delete("swap-test");
-  }
-}, 15000);
-
-test("one key offers recovery after a half write and can wipe both slots", async () => {
-  rmSync(log, { force: true });
-  realStore.saveProfiles([{ id: "recovery-test", name: "recovery test", username: "", short: "password", long: "password", enter: false }]);
-  keychain.set("recovery-test", "Sample321");
-  process.env.FAKE_YKMAN_FAIL_SLOT = "2";
-  try {
-    const flow = programOne();
-    await until("which profile");
-    await enter();
-    await until("overwrite the short press");
-    await down(1);
-    await enter();
-    const recovery = await until("wipe both slots");
-    expect(recovery).toContain("short press was written but the long press failed");
-    expect(recovery).toContain("try again");
-    expect(recovery).toContain("leave it");
-    await enter();
-    await until("wipe both slots");
-    await down(1);
-    await enter();
-    await until("serial 111 wiped");
-    await enter();
-    await flow;
-    const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    expect(calls.filter((c) => c.args.includes("static")).map((c) => c.args.at(-1))).toEqual(["1", "2", "1", "2"]);
-    expect(calls.filter((c) => c.args.includes("delete")).map((c) => c.args.at(-1))).toEqual(["1", "2"]);
-  } finally {
-    delete process.env.FAKE_YKMAN_FAIL_SLOT;
-    keychain.delete("recovery-test");
-  }
 });
 
-test("all mode shows the slots and lists failed keys that need redoing", async () => {
-  realStore.saveProfiles([{ id: "all-test", name: "all test", username: "", short: "password", long: "password", enter: false }]);
-  keychain.set("all-test", "Sample321");
-  process.env.FAKE_YKMAN_KEYS = "111,222";
-  process.env.FAKE_YKMAN_FAIL_SLOT = "2";
-  try {
-    const flow = programMany();
-    await enter();
-    await until("which profile");
-    await enter();
-    const confirm = await until("overwrite the short press (programmed) and the long press (empty) on all 2 keys?");
-    expect(confirm).toContain("serial 111 already has something on it.");
-    expect(confirm).toContain("serial 222 already has something on it.");
-    await down(1);
-    await enter();
-    const result = await until("2 failed keys need redoing before handover.");
-    expect(result).toContain("failed YubiKey 5 NFC (5.4.3), serial 111: the short press was written");
-    expect(result).toContain("failed YubiKey 5 NFC (5.4.3), serial 222: the short press was written");
-    await enter();
-    await flow;
-  } finally {
-    process.env.FAKE_YKMAN_KEYS = "111";
-    delete process.env.FAKE_YKMAN_FAIL_SLOT;
-    keychain.delete("all-test");
+test("search again finds a newly plugged key and warns before overwriting its programmed slot", async () => {
+  seed();
+  writeDevices([]);
+  const flow = programOne();
+  expect(await until("search again")).toContain("no key found.");
+  writeDevices([device("111", { slots: { 1: oldProgram, 2: null } })]);
+  await pick("search again");
+  await pick("which profile");
+  expect(await until("overwrite the short press (programmed)")).toContain("serial 111 already has something on it.");
+  await pick("overwrite the short press");
+  await until("cancelled, nothing was written.");
+  await finish(flow);
+  expect(touch("111", 1)).toBe("old\r");
+});
+
+test.each([false, true])("restores OTP and writes the slot when info is unavailable: %s", async (infoUnavailable) => {
+  seed();
+  writeDevices([device("111", { otp: "Disabled", infoUnavailable })]);
+  const { flow } = await program();
+  expect(await until("turn otp back on?")).toContain("otp is turned off on YubiKey 5 NFC (5.4.3), serial 111.");
+  await pick("turn otp back on?");
+  expect(await until("test the key now?")).not.toContain(password);
+  expect(readDevices()[0]?.otp).toBe("Enabled");
+  expect(touch("111", 1)).toBe(password);
+  const writes = calls().filter(({ args }) => args.includes("static"));
+  expect(writes).toHaveLength(infoUnavailable ? 2 : 1);
+  await pick("test the key now?", 1);
+  await finish(flow);
+}, 10000);
+
+test.each([true, false])("locked OTP only writes with the right code: %s", async (correct) => {
+  seed();
+  writeDevices([device("111", { otp: "Disabled", lockCode })]);
+  const { flow } = await program();
+  await pick("turn otp back on?");
+  await type("32 hex digits", "9".repeat(32));
+  expect(await until("try again.")).not.toContain("9".repeat(32));
+  await type("32 hex digits", correct ? lockCode : "8".repeat(32));
+  if (correct) {
+    expect(await until("test the key now?")).not.toContain(lockCode);
+    await pick("test the key now?", 1);
+  } else {
+    await until("couldn't enable otp with that lock code.");
   }
+  await finish(flow);
+  expect(readDevices()[0]?.otp).toBe(correct ? "Enabled" : "Disabled");
+  expect(touch("111", 1)).toBe(correct ? password : "");
+});
+
+test("an unsupported model is reported without a write or a config attempt", async () => {
+  seed();
+  writeDevices([device("111", { model: "Security Key NFC", otp: "Not available" })]);
+  const { flow } = await program();
+  await until("this model can't store a static password.");
+  await finish(flow);
+  expect(calls().some(({ args }) => args.includes("static") || args.includes("config"))).toBe(false);
+});
+
+test.each(["retry", "wipe", "leave"] as const)("a half write can %s", async (action) => {
+  seed({ long: "password" });
+  writeDevices([device("111", { failSlot: 2 })]);
+  const { flow } = await program();
+  expect(await until("what now for")).toContain("the short press was written but the long press failed");
+  expect(touch("111", 1)).toBe(password);
+  expect(touch("111", 2)).toBe("");
+
+  if (action === "retry") {
+    writeDevices(readDevices().map((key) => ({ ...key, failSlot: undefined })));
+    await pick("what now for");
+    await pick("test the key now?", 1);
+  } else {
+    await pick("what now for", action === "wipe" ? 1 : 2);
+    if (action === "wipe") await until("serial 111 wiped");
+  }
+  await finish(flow);
+  expect(touch("111", 1)).toBe(action === "wipe" ? "" : password);
+  expect(touch("111", 2)).toBe(action === "retry" ? password : "");
+});
+
+test("all mode distinguishes empty, programmed, OTP off and unsupported keys", async () => {
+  seed();
+  writeDevices([
+    device(),
+    device("222", { slots: { 1: oldProgram, 2: oldProgram } }),
+    device("333", { otp: "Disabled", slots: { 1: oldProgram, 2: null } }),
+    device("444", { model: "Security Key NFC", otp: "Not available" }),
+  ]);
+  const flow = programMany();
+  await pick("how");
+  await pick("which profile");
+  const confirm = await until("overwrite the short press as listed above on all 4 keys?");
+  expect(confirm).toContain("serial 222 already has something on it.");
+  await pick("overwrite the short press as listed above", 1);
+  await pick("turn otp back on?");
+  await pick("overwrite the short press (programmed) on YubiKey 5 NFC (5.4.3), serial 333?");
+  const result = await until("2 failed keys need redoing before handover.");
+  expect(result).toContain("programmed: 2");
+  expect(result).toContain("cancelled, nothing was written.");
+  expect(result).toContain("this model can't store a static password.");
+  await finish(flow);
+  expect(["111", "222", "333", "444"].map((serial) => touch(serial, 1))).toEqual([password, password, "old\r", ""]);
+  expect(touch("222", 2)).toBe("old\r");
+});
+
+test("swap mode skips a completed serial, asks before an overwrite, and rejects untargetable keys", async () => {
+  seed();
+  const flow = programMany();
+  await pick("how", 1);
+  await pick("which profile");
+  await pick("plug in the next key");
+  await pick("test the key now?", 1);
+  await pick("plug in the next key");
+  await until("serial 111 is already done.");
+
+  const first = { ...readDevices()[0]!, plugged: false };
+  writeDevices([first, device("222", { slots: { 1: oldProgram, 2: null } })]);
+  await pick("plug in the next key");
+  await pick("serial 222 already has something on it. overwrite it?", 1);
+  await pick("test the key now?", 1);
+  expect(touch("222", 1)).toBe(password);
+
+  writeDevices([first, device(null)]);
+  await pick("plug in the next key");
+  await until("doesn't report a serial number");
+  writeDevices([first, device("333", { model: "YubiKey", denied: true })]);
+  await pick("plug in the next key");
+  await until("1 key only shows its FIDO side");
+  await pick("plug in the next key", 1);
+  await until("programmed: 2");
+  await finish(flow);
+  expect(calls().filter(({ args }) => args.includes("static")).map(({ args }) => args[1])).toEqual(["111", "222"]);
 });
 
 async function startKeyTest() {
-  realStore.saveProfiles([{ id: "capture-test", name: "capture test", username: "", short: "password", long: "none", enter: false }]);
-  keychain.set("capture-test", "Sample321");
-  const flow = programOne();
-  await until("which profile");
-  await enter();
-  await until("overwrite the short press");
-  await down(1);
-  await enter();
-  await until("test the key now?");
-  await enter();
+  seed();
+  const { flow } = await program();
+  await pick("test the key now?");
   await until("short press: touch the key briefly");
   return { flow };
 }
 
-test("a same-length mismatch hints at the layout and can be retried without enter", async () => {
+test("capture explains a same-length mismatch and rejects an extra enter before matching a no-enter touch", async () => {
   const { flow } = await startKeyTest();
-  await type("Sample32!");
-  const mismatch = await until("short press: doesn't match");
-  expect(mismatch).toContain("the characters differ. this pc may not be using a us keyboard layout.");
-  expect(mismatch).toContain("skip");
+  await type("touch the key now", "Sample32!");
+  const mismatch = await until("the characters differ. this pc may not be using a us keyboard layout.");
+  expect(mismatch).toContain("short press: doesn't match");
   expect(mismatch).not.toContain("Sample32");
-
-  await enter();
-  await until("short press: touch the key briefly");
-  await type("Sample321");
-  const wrongEnter = await until("it typed something else. check you touched the right key.");
-  expect(wrongEnter).not.toContain("short press: matches");
-
-  await enter();
-  await until("short press: touch the key briefly");
-  await ui.mockInput.typeText("Sample321");
-  expect(await until("short press: matches")).not.toContain("Sample321");
-  await enter();
-  await flow;
+  await pick("try again");
+  await type("touch the key now", password);
+  expect(await until("it typed something else. check you touched the right key.")).not.toContain("short press: matches");
+  await pick("try again");
+  await until("touch the key now");
+  await feedTouch("111", 1);
+  expect(await until("short press: matches")).not.toContain(password);
+  await finish(flow);
 });
 
-test("esc clears a partial capture and returns to done", async () => {
-  const { flow } = await startKeyTest();
-  await ui.mockInput.typeText("Sample");
-  expect(await frame()).toContain("......");
-  ui.mockInput.pressEscape();
-  const done = await frame();
-  expect(done.split("\n").map((line) => line.trim())).toContain("done");
+test("a wrong press can be skipped and escape discards a partial capture", async () => {
+  seed({ username: "admin", long: "login", enter: true });
+  const { flow } = await program();
+  await pick("test the key now?");
+  await until("short press: touch the key briefly");
+  await feedTouch("111", 2);
+  await until("that looks like the other press.");
+  await pick("try again", 1);
+  await until("long press: hold the key about 3 seconds");
+  await input.typeText("Sample");
+  await until("......");
+  input.pressEscape();
+  const done = await until("done", true);
   expect(done).not.toContain("Sample");
   expect(done).not.toContain("touch the key now");
-  expect(done).not.toContain("doesn't match");
-  await enter();
-  await flow;
+  expect(done).not.toContain("long press: doesn't match");
+  await finish(flow);
 });
 
-test("the update notice stays under the title when the screen changes", async () => {
-  const notice = "keysmith 0.2.0 is out: https://github.com/patrickhere/keysmith/releases/latest";
-  appUi.screen("first screen");
-  appUi.notice(notice);
-  const first = (await frame()).split("\n");
-  expect(first[first.findIndex((line) => line.includes("first screen")) + 1]).toContain(notice);
-  appUi.screen("next screen");
-  const next = (await frame()).split("\n");
-  expect(next[next.findIndex((line) => line.includes("next screen")) + 1]).toContain(notice);
-  appUi.notice("");
-});
-
-test("search again finds a key plugged in after the first look", async () => {
-  process.env.FAKE_YKMAN_KEYS = "";
-  try {
-    const flow = programOne();
-    await until("no key found");
-    expect(await until("search again")).toContain("back");
-    process.env.FAKE_YKMAN_KEYS = "111";
-    await enter();
-    await until("which profile");
-    ui.mockInput.pressEscape();
-    await until("done");
-    await enter();
-    await flow;
-  } finally {
-    process.env.FAKE_YKMAN_KEYS = "111";
+test.each([false, true])("wipes the selected keys and skips slots already empty, all mode: %s", async (all) => {
+  writeDevices([
+    device("111", { slots: { 1: oldProgram, 2: null } }),
+    device("222", { plugged: all, otp: "Disabled", slots: { 1: oldProgram, 2: null } }),
+    device("333", { plugged: all, slots: { 1: null, 2: oldProgram } }),
+  ]);
+  const flow = wipe();
+  await pick("which keys", all ? 1 : 0);
+  await pick("wipe both slots on", 1);
+  const result = await until("done", true);
+  expect(result).toContain("serial 111 wiped");
+  if (all) {
+    expect(result).toContain("serial 222: slot 1: ERROR: The connection type required");
+    expect(result).toContain("serial 333 wiped");
   }
+  await finish(flow);
+  expect(readDevices().map((key) => key.slots)).toEqual([
+    { 1: null, 2: null }, { 1: oldProgram, 2: null }, { 1: null, 2: all ? null : oldProgram },
+  ]);
+  expect(calls().filter(({ args }) => args.includes("delete")).map(({ args }) => [args[1], args.at(-1)])).toEqual(
+    all ? [["111", "1"], ["222", "1"], ["222", "2"], ["333", "2"]] : [["111", "1"]],
+  );
 });
 
-test("the profiles screen can remove skipped entries from settings", async () => {
-  const path = join(dir, "home", "settings.json");
-  const good = { id: "good", name: "good", username: "", short: "password", long: "none", enter: false };
-  writeFileSync(path, JSON.stringify({ version: 1, profiles: [good, null] }));
-  const flow = mainMenu();
-  expect(await until("skipped 1 invalid profile entry. see profiles.")).not.toContain("import a shared file");
-  await down(2);
-  await enter();
-  expect(await until("remove skipped entries")).toContain("skipped entry 2: not a profile");
-  await down(3);
-  await enter();
-  await until("remove the skipped entries from settings.json?");
-  await down(1);
-  await enter();
-  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ version: 1, profiles: [good] });
-  await until("edit a profile");
-  ui.mockInput.pressEscape();
-  expect(await until("what do you want to do")).not.toContain("invalid profile");
-  ui.mockInput.pressEscape();
-  await flow;
+test("check keys reports slot state and USB OTP and distinguishes missing serials from access denied", async () => {
+  writeDevices([device("111", { slots: { 1: oldProgram, 2: null } }), device(null), device("222", { denied: true, model: "YubiKey" })]);
+  const flow = checkKeys();
+  const result = await until("done", true);
+  expect(result).toContain(`YubiKey Manager (ykman) version: 5.9.2 at ${wrapper}`);
+  expect(result).toContain("1 key only shows its FIDO side");
+  expect(result).toContain("1 key(s) don't report a serial number.");
+  expect(result).toContain("otp over usb: on");
+  expect(result).toContain("short press (slot 1): programmed");
+  expect(result).toContain("long press (slot 2): empty");
+  await finish(flow);
 });
 
-test("doctor shows ykman, keychain, settings, cached updates and connected keys", async () => {
-  const cache = join(dir, "home", "update-check.json");
-  const checkedAt = new Date(2026, 11, 7, 14, 30).getTime();
-  const cached = JSON.stringify({ checkedAt, latest: "0.2.0" });
+test("doctor reports valid settings and update cache, and leaves keychain and settings unchanged", async () => {
+  seed();
+  const cache = join(home, "update-check.json");
+  const cached = JSON.stringify({ checkedAt: new Date(2026, 11, 7, 14, 30).getTime(), latest: "0.2.0" });
+  writeFileSync(cache, cached);
+  const settings = readFileSync(settingsFile(), "utf8");
   const disabled = process.env.KEYSMITH_NO_UPDATE_CHECK;
   delete process.env.KEYSMITH_NO_UPDATE_CHECK;
-  realStore.saveProfiles([{ id: "doctor-test", name: "doctor test", username: "", short: "password", long: "none", enter: false }]);
-  writeFileSync(cache, cached);
-  const settings = readFileSync(join(dir, "home", "settings.json"), "utf8");
-  const previousEntries = [...keychain];
   try {
     const flow = mainMenu();
-    await until("what do you want to do");
-    await down(4);
-    await enter();
-    const report = await until("back              ");
+    await pick(menu, 4);
+    const report = await until("done", true);
     expect(report).toContain(`ykman: YubiKey Manager (ykman) version: 5.9.2 at ${wrapper}`);
     expect(report).toContain("keychain: write, read and delete work");
     expect(report).toContain("settings: readable (1 profile, 0 skipped)");
     expect(report).toContain("update check: last checked 12-07-2026 14:30 (local), latest release 0.2.0");
     expect(report).toContain("keys plugged in: 1");
     expect(report).toContain("YubiKey 5 NFC (5.4.3), serial 111, otp over usb: on");
-    expect([...keychain]).toEqual(previousEntries);
+    expect([...keychain]).toEqual([[profile.id, password]]);
     expect(readFileSync(cache, "utf8")).toBe(cached);
-    expect(readFileSync(join(dir, "home", "settings.json"), "utf8")).toBe(settings);
+    expect(readFileSync(settingsFile(), "utf8")).toBe(settings);
 
     process.env.KEYSMITH_NO_UPDATE_CHECK = "1";
-    await enter();
-    await until("what do you want to do");
-    await down(4);
-    await enter();
+    await pick("done");
+    await pick(menu, 4);
     await until("update check: turned off");
-    await until("back              ");
-    await enter();
-    await until("what do you want to do");
-    ui.mockInput.pressEscape();
+    await pick("done");
+    await pick(menu, 8);
     await flow;
   } finally {
     if (disabled === undefined) delete process.env.KEYSMITH_NO_UPDATE_CHECK;
     else process.env.KEYSMITH_NO_UPDATE_CHECK = disabled;
   }
+});
+
+test("profile edits preserve the old password or replace it under a fresh ID, and removal clears it", async () => {
+  seed();
+  const flow = manageProfiles();
+  for (const change of [false, true]) {
+    await pick("edit a profile", 1);
+    await pick("edit which profile");
+    await type("profile name", "");
+    await type("username (blank for none)", change ? "" : "admin");
+    await pick("short press types");
+    await pick("long press (hold about 3 seconds) types");
+    await pick("press enter after typing");
+    await pick("change the password too?", change ? 1 : 0);
+    if (change) {
+      await type("tab shows what you type", "new fixture value");
+      await type("type it again", "different value");
+      await until("they didn't match, try again.");
+      await type("tab shows what you type", "new fixture value");
+      await type("type it again", "new fixture value");
+    }
+    await until("saved client a.");
+    const [saved] = loadProfiles().profiles;
+    expect(saved?.username).toBe("admin");
+    if (change) expect(saved?.id).not.toBe(profile.id);
+    else expect(saved?.id).toBe(profile.id);
+    expect([...keychain]).toEqual([[saved?.id, change ? "new fixture value" : password]]);
+    await pick("done");
+  }
+  await pick("remove a profile", 2);
+  await pick("remove which profile");
+  await pick("remove client a?", 1);
+  await until("removed client a.");
+  expect(loadProfiles().profiles).toEqual([]);
+  expect(keychain.size).toBe(0);
+  await pick("done");
+  await until("no profiles yet.");
+  input.pressEscape();
+  await flow;
+});
+
+test("cleaning skipped entries preserves the valid profile and its password", async () => {
+  seed();
+  writeFileSync(settingsFile(), JSON.stringify({ version: 1, profiles: [profile, null] }));
+  const flow = mainMenu();
+  expect(await until("skipped 1 invalid profile entry. see profiles.")).not.toContain("import a shared file");
+  await pick(menu, 2);
+  expect(await until("remove skipped entries")).toContain("skipped entry 2: not a profile");
+  await pick("remove skipped entries", 3);
+  await pick("remove the skipped entries from settings.json?", 1);
+  expect(await until("edit a profile")).not.toContain("remove skipped entries");
+  expect(loadProfiles()).toEqual({ profiles: [profile], skipped: [] });
+  expect(keychain.get(profile.id)).toBe(password);
+  input.pressEscape();
+  await pick(menu, 8);
+  await flow;
+});
+
+test("encrypted export round trips through a file and import can skip or replace a clash", async () => {
+  seed();
+  const path = join(dir, "team profiles.keysmith");
+  const exporting = exportFlow();
+  await pick("pick what goes in the file", 1);
+  await until("export 0 profile(s)");
+  await pick("pick what goes in the file", 1);
+  await pick("export 1 profile(s)");
+  await until("save to");
+  input.pressKey("end");
+  input.pressKey("u", { ctrl: true });
+  await type("save to", `"${path}"`);
+  await type("tab shows what you type", "too short");
+  await until("it needs at least 12.");
+  await type("tab shows what you type", passphrase);
+  await type("type it again", passphrase);
+  await until("saved 1 profile(s) to");
+  await finish(exporting);
+  expect(readFileSync(path, "utf8")).not.toContain(password);
+
+  saveProfiles([]);
+  keychain.clear();
+  const open = async (phrase = passphrase) => {
+    const flow = importFlow();
+    await type("path to the .keysmith file", path);
+    await type("tab shows what you type", phrase);
+    return { flow };
+  };
+  const wrong = await open("incorrect passphrase");
+  await until("wrong passphrase, or the file was changed.");
+  await finish(wrong.flow);
+  expect(keychain.size).toBe(0);
+  expect(loadProfiles().profiles).toEqual([]);
+
+  const importing = await open();
+  await pick("import 1 profile(s)?");
+  await until("added: client a");
+  await finish(importing.flow);
+  const [imported] = loadProfiles().profiles;
+  expect(imported).toEqual({ ...profile, id: expect.any(String) });
+  expect(keychain.get(imported!.id)).toBe(password);
+  keychain.set(imported!.id, "local value");
+
+  const skipping = await open();
+  await pick("for profiles you already have");
+  await until("skipped: client a");
+  await finish(skipping.flow);
+  expect(keychain.get(imported!.id)).toBe("local value");
+
+  const replacing = await open();
+  await pick("for profiles you already have", 1);
+  await until("replaced: client a");
+  await finish(replacing.flow);
+  expect(keychain.has(imported!.id)).toBe(false);
+  expect([...keychain.values()]).toEqual([password]);
+}, 15000);
+
+test("duplicate names in an encrypted file are rejected before changing settings or the keychain", async () => {
+  seed();
+  const { id, ...shape } = profile;
+  const shared = { ...shape, pattern: "different value" };
+  const path = join(dir, "duplicate.keysmith");
+  writeFileSync(path, await encryptExport([shared, shared], passphrase));
+  const flow = importFlow();
+  await type("path to the .keysmith file", path);
+  await type("tab shows what you type", passphrase);
+  await until("the export has two profiles named client a.");
+  await finish(flow);
+  expect(loadProfiles().profiles).toEqual([profile]);
+  expect([...keychain]).toEqual([[id, password]]);
+});
+
+test("damaged settings abort the menu without rewriting the file", async () => {
+  writeFileSync(settingsFile(), "{ nope");
+  const flow = mainMenu();
+  await until("looks damaged.");
+  await pick("quit");
+  await flow;
+  expect(readFileSync(settingsFile(), "utf8")).toBe("{ nope");
+});
+
+test("the update notice stays under the title when the screen changes", async () => {
+  const notice = "keysmith 0.2.0 is out: https://github.com/patrickhere/keysmith/releases/latest";
+  ui.notice(notice);
+  for (const title of ["first screen", "next screen"]) {
+    ui.screen(title);
+    const rows = (await frame()).split("\n");
+    expect(rows[rows.findIndex((line) => line.includes(title)) + 1]).toContain(notice);
+  }
+  ui.notice("");
 });

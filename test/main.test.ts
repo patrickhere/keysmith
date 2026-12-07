@@ -1,0 +1,124 @@
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { chmodSync, existsSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createTestRenderer } from "@opentui/core/testing";
+import { main } from "../src/main";
+import { ui } from "../src/ui";
+import { fixture } from "./fixtures";
+
+const { close, dir, home, reset, restoreEnv, wrapper } = fixture();
+const names = ["KEYSMITH_YKMAN", "KEYSMITH_VERSION", "FAKE_YKMAN_VERSION", "KEYSMITH_NO_UPDATE_CHECK", "PATH"] as const;
+let previous: (string | undefined)[];
+
+beforeEach(() => {
+  previous = names.map((name) => process.env[name]);
+  reset();
+  process.env.KEYSMITH_YKMAN = wrapper;
+  process.env.KEYSMITH_VERSION = "0.1.0";
+  process.env.KEYSMITH_NO_UPDATE_CHECK = "1";
+  delete process.env.FAKE_YKMAN_VERSION;
+});
+
+afterEach(() => {
+  restoreEnv();
+  for (const [i, name] of names.entries()) {
+    if (previous[i] === undefined) delete process.env[name];
+    else process.env[name] = previous[i];
+  }
+});
+
+afterAll(close);
+
+test("version exits before looking for ykman or opening a terminal", async () => {
+  process.env.KEYSMITH_YKMAN = "/does/not/exist";
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    expect(await main(["--version"])).toBe(0);
+    expect(log.mock.calls).toEqual([["keysmith 0.1.0"]]);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test("incompatible or unlaunchable ykman fails before starting the TUI", async () => {
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    process.env.FAKE_YKMAN_VERSION = "YubiKey Manager (ykman) version: 6.0.0";
+    expect(await main([])).toBe(1);
+    expect(log).toHaveBeenCalledWith("keysmith needs ykman 5.x for now. found: YubiKey Manager (ykman) version: 6.0.0");
+    process.env.KEYSMITH_YKMAN = "/does/not/exist";
+    expect(await main([])).toBe(1);
+    expect(log).toHaveBeenCalledWith("keysmith needs ykman 5.x for now. found: unknown");
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test.each(["manual", "declined", "failed", "not on PATH", "installed"] as const)(
+  "startup handles a missing ykman: %s", async (scenario) => {
+    delete process.env.KEYSMITH_YKMAN;
+    process.env.PATH = dir;
+    const parked = `${wrapper}.parked`;
+    const pipx = join(dir, "pipx");
+    const which = spyOn(Bun, "which").mockImplementation((tool) => {
+      if (tool === "pipx" && scenario !== "manual") return pipx;
+      if (tool === "ykman" && existsSync(wrapper)) return wrapper;
+      return null;
+    });
+    const question = spyOn(globalThis, "prompt").mockReturnValue(scenario === "declined" ? "no" : "");
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    renameSync(wrapper, parked);
+    writeFileSync(pipx, `#!/bin/sh\n${scenario === "installed" ? `/bin/mv "${parked}" "${wrapper}"` : `exit ${scenario === "failed" ? 1 : 0}`}\n`);
+    chmodSync(pipx, 0o755);
+    try {
+      const screen = scenario === "installed" ? await createTestRenderer({ width: 120, height: 40 }) : null;
+      const flow = main([], async () => {
+        if (!screen) throw new Error("started the TUI without ykman");
+        return screen.renderer;
+      });
+      if (screen) {
+        try {
+          await waitFor(screen, "what do you want to do");
+          screen.mockInput.pressEscape();
+        } finally {
+          screen.renderer.destroy();
+        }
+      }
+      const code = await flow;
+      expect(code).toBe(scenario === "installed" ? 0 : 1);
+      expect(question.mock.calls).toHaveLength(scenario === "manual" ? 0 : 1);
+      if (scenario === "failed") expect(log).toHaveBeenCalledWith("the install didn't finish.");
+      if (scenario === "not on PATH") expect(log).toHaveBeenCalledWith("ykman installed but keysmith can't find it yet. open a new terminal and run keysmith again.");
+      if (scenario !== "installed") expect(log).toHaveBeenCalledWith('run: pipx install "yubikey-manager==5.9.2"');
+    } finally {
+      if (await Bun.file(parked).exists()) renameSync(parked, wrapper);
+      which.mockRestore();
+      question.mockRestore();
+      log.mockRestore();
+    }
+  },
+);
+
+async function waitFor(screen: Awaited<ReturnType<typeof createTestRenderer>>, text: string) {
+  const deadline = Date.now() + 2000;
+  do {
+    await screen.renderOnce();
+    if (screen.captureCharFrame().includes(text)) return;
+    await Bun.sleep(20);
+  } while (Date.now() < deadline);
+  throw new Error(`never saw "${text}"`);
+}
+
+test("startup shows a cached release, and renderer destruction ends the menu wait", async () => {
+  delete process.env.KEYSMITH_NO_UPDATE_CHECK;
+  writeFileSync(join(home, "update-check.json"), JSON.stringify({ checkedAt: Date.now(), latest: "0.2.0" }));
+  const screen = await createTestRenderer({ width: 120, height: 40 });
+  const flow = main([], async () => screen.renderer);
+  try {
+    await waitFor(screen, "keysmith 0.2.0 is out:");
+  } finally {
+    screen.renderer.destroy();
+    ui.notice("");
+  }
+  expect(await flow).toBe(0);
+});
