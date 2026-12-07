@@ -447,7 +447,7 @@ try {
             Write-InstallStep 'removed your profiles and saved passwords'
         } elseif ($null -ne $count) {
             if ($hadSettings) { Write-InstallStep 'removed your profiles' }
-            Write-InstallStep ('removed {0} saved {1}' -f $count, $(if ($count -eq 1) { 'password' } else { 'passwords' }))
+            if ($count -gt 0) { Write-InstallStep ('removed {0} saved {1}' -f $count, $(if ($count -eq 1) { 'password' } else { 'passwords' })) }
         } else {
             if ($hadSettings) { Write-InstallStep 'removed your profiles' }
             Write-InstallText 'couldn''t clear saved passwords automatically. they stay in windows credential manager under "keysmith".' DarkGray
@@ -480,7 +480,7 @@ if ($interactive) {
         $strings = @{
             DisplayName = 'keysmith'
             DisplayVersion = ($Version -creplace '^v', '')
-            Publisher = 'patrick'
+            Publisher = 'hartforge'
             DisplayIcon = $displayIcon
             InstallLocation = $Dir
             UninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$uninstaller`""
