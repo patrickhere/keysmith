@@ -93,14 +93,15 @@ test("add a profile, then program a key with it", async () => {
 
   await until("what do you want to do");
   await enter();
+  await until("found YubiKey 5 NFC (5.4.3), serial 111");
   await until("which profile");
   await enter();
   await until("value for {vlan}");
   await type("1234");
-  await until("overwrite the short press and the long press on key 111?");
+  await until("overwrite the short press and the long press on YubiKey 5 NFC (5.4.3), serial 111?");
   await down(1);
   await enter();
-  const done = await until("key 111 is done");
+  const done = await until("YubiKey 5 NFC (5.4.3), serial 111 is done");
   expect(done).not.toContain("Gate1234");
 
   const writes = readFileSync(log, "utf8")

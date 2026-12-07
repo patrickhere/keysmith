@@ -10,7 +10,7 @@ const failSlot = process.env.FAKE_YKMAN_FAIL_SLOT;
 const stateFile = process.env.FAKE_YKMAN_STATE;
 
 if (args[0] === "--version") {
-  console.log("YubiKey Manager (ykman) version: 5.9.2");
+  console.log(process.env.FAKE_YKMAN_VERSION ?? "YubiKey Manager (ykman) version: 5.9.2");
 } else if (args[0] === "list") {
   for (const k of keys) console.log(k === "noserial" ? "YubiKey 4 [OTP]" : `YubiKey 5 NFC (5.4.3) [OTP+FIDO+CCID] Serial: ${k}`);
 } else if (args.includes("info")) {

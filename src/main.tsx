@@ -3,7 +3,7 @@ import { createCliRenderer } from "@opentui/core";
 import { render } from "@opentui/solid";
 import { mainMenu } from "./flows";
 import { App } from "./ui";
-import { findYkman, installPlan, useYkman } from "./ykman";
+import { findYkman, installPlan, parseYkmanMajor, useYkman, version } from "./ykman";
 
 // runs before the tui starts so installers get a normal terminal for their own prompts
 async function ensureYkman(): Promise<boolean> {
@@ -33,11 +33,17 @@ async function ensureYkman(): Promise<boolean> {
     }
   }
   useYkman(path);
+  const found = await version().catch(() => "unknown");
+  if (parseYkmanMajor(found) !== 5) {
+    console.log(`keysmith needs ykman 5.x for now. found: ${found || "unknown"}`);
+    console.log(installPlan().manual);
+    return false;
+  }
   return true;
 }
 
 if (process.argv.includes("--version")) {
-  console.log("keysmith 0.1.0");
+  console.log(`keysmith ${process.env.KEYSMITH_VERSION ?? "dev"}`);
   process.exit(0);
 }
 

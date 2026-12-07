@@ -4,7 +4,9 @@ import { join } from "node:path";
 
 export type RunResult = { code: number; out: string; err: string };
 
-export type Keys = { serials: string[]; total: number };
+export type Key = { serial: string; model: string };
+
+export type Keys = { keys: Key[]; total: number };
 
 export type SlotState = "programmed" | "empty" | "unknown";
 
@@ -76,17 +78,21 @@ export async function version(): Promise<string> {
   return r.code === 0 ? r.out : "unknown";
 }
 
-// lines look like: YubiKey 5 NFC (5.4.3) [OTP+FIDO+CCID] Serial: 12345678
+export function parseYkmanMajor(output: string): number | null {
+  const match = output.trim().match(/^(?:YubiKey Manager \(ykman\) version:\s*|ykman\s+)?(\d+)\.\d+\.\d+(?:[-+][\w.+-]+)?$/i);
+  return match ? Number(match[1]) : null;
+}
+
 export async function listKeys(): Promise<Keys> {
   const r = await run(["list"]);
   if (r.code !== 0) throw new Error(`couldn't list keys: ${errorOf(r)}`);
   const lines = r.out.split(/\r?\n/).filter((l) => l.trim());
-  const serials: string[] = [];
+  const keys: Key[] = [];
   for (const line of lines) {
-    const m = line.match(/Serial:\s*([0-9]+)\s*$/);
-    if (m) serials.push(m[1]!);
+    const m = line.match(/^(.*?)\s*Serial:\s*([0-9]+)\s*$/);
+    if (m) keys.push({ serial: m[2]!, model: m[1]!.replace(/\s*\[[^\]]*\]\s*$/, "").trim() });
   }
-  return { serials, total: lines.length };
+  return { keys, total: lines.length };
 }
 
 export async function slotStatus(serial: string): Promise<[SlotState, SlotState]> {
@@ -128,21 +134,22 @@ export type InstallPlan = { command: string[] | null; manual: string };
 
 export function installPlan(): InstallPlan {
   if (process.platform === "win32") {
+    const command = ["winget", "install", "--id", "Yubico.YubiKeyManagerCLI", "-e", "--version", "5.9.2"];
     return {
-      command: Bun.which("winget") ? ["winget", "install", "--id", "Yubico.YubiKeyManagerCLI", "-e", "--accept-package-agreements", "--accept-source-agreements"] : null,
-      manual: "download the .msi without -qt in the name from https://github.com/Yubico/yubikey-manager/releases",
+      command: Bun.which("winget") ? [...command, "--accept-package-agreements", "--accept-source-agreements"] : null,
+      manual: `run: ${command.join(" ")}\nor download the 5.9.2 .msi from https://github.com/Yubico/yubikey-manager/releases`,
     };
   }
   if (process.platform === "darwin") {
     const brew = Bun.which("brew") ?? (existsSync("/opt/homebrew/bin/brew") ? "/opt/homebrew/bin/brew" : null);
     return {
       command: brew ? [brew, "install", "ykman"] : null,
-      manual: "install homebrew from https://brew.sh, then run: brew install ykman",
+      manual: "download the 5.9.2 .pkg from https://github.com/Yubico/yubikey-manager/releases",
     };
   }
   const pipx = Bun.which("pipx");
   return {
-    command: pipx ? [pipx, "install", "yubikey-manager"] : null,
-    manual: "install yubikey-manager with your package manager (apt, dnf, pacman) or with pipx",
+    command: pipx ? [pipx, "install", "yubikey-manager==5.9.2"] : null,
+    manual: 'run: pipx install "yubikey-manager==5.9.2"',
   };
 }

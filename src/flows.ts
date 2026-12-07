@@ -6,7 +6,7 @@ import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./sh
 import { deletePattern, loadProfiles, readPattern, savePattern, saveProfiles, type Profile } from "./store";
 import { checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
-import { deleteSlot, listKeys, slotStatus, version, ykman } from "./ykman";
+import { deleteSlot, listKeys, slotStatus, version, ykman, type Key } from "./ykman";
 
 const PRESS_CHOICES = [
   { name: "password", value: "password" as PressMode },
@@ -45,48 +45,52 @@ function today(): string {
   return `${two(d.getMonth() + 1)}-${two(d.getDate())}-${d.getFullYear()}`;
 }
 
-async function singleSerial(): Promise<string | null> {
-  let keys;
+function keyLabel(key: Key): string {
+  return `${key.model}, serial ${key.serial}`;
+}
+
+async function singleKey(): Promise<Key | null> {
+  let found;
   try {
-    keys = await ui.busy("looking for keys", listKeys);
+    found = await ui.busy("looking for keys", listKeys);
   } catch (e) {
     ui.say((e as Error).message, "err");
     return null;
   }
-  if (keys.total === 0) {
+  if (found.total === 0) {
     ui.say("no key found. plug one in and try again.", "err");
     if (process.platform === "linux") ui.say("if it's plugged in, your user may not have access to it. see the readme.", "dim");
     return null;
   }
-  if (keys.total > 1) {
-    ui.say(`${keys.total} keys are plugged in. unplug all but one, or use program multiple keys.`, "err");
+  if (found.total > 1) {
+    ui.say(`${found.total} keys are plugged in. unplug all but one, or use program multiple keys.`, "err");
     return null;
   }
-  if (keys.serials.length !== 1) {
+  if (found.keys.length !== 1) {
     ui.say("this key doesn't report a serial number, so keysmith can't target it safely.", "err");
     return null;
   }
-  return keys.serials[0]!;
+  return found.keys[0]!;
 }
 
-async function allSerials(): Promise<string[] | null> {
-  let keys;
+async function allKeys(): Promise<Key[] | null> {
+  let found;
   try {
-    keys = await ui.busy("looking for keys", listKeys);
+    found = await ui.busy("looking for keys", listKeys);
   } catch (e) {
     ui.say((e as Error).message, "err");
     return null;
   }
-  if (keys.total === 0) {
+  if (found.total === 0) {
     ui.say("no keys found.", "err");
     return null;
   }
-  const missing = keys.total - keys.serials.length;
+  const missing = found.total - found.keys.length;
   if (missing > 0) {
     ui.say(`${missing} plugged in key(s) don't report a serial number. unplug them and try again.`, "err");
     return null;
   }
-  return keys.serials;
+  return found.keys;
 }
 
 async function newJob(): Promise<Job | null> {
@@ -132,20 +136,21 @@ function summary(job: Job) {
 
 export async function programOne() {
   ui.screen("program a key");
-  const serial = await singleSerial();
-  if (!serial) return ui.pause();
-  ui.say(`key ${serial} found`, "dim");
+  const key = await singleKey();
+  if (!key) return ui.pause();
+  const label = keyLabel(key);
+  ui.say(`found ${label}`, "dim");
   const job = await newJob();
   if (!job) return ui.pause();
   try {
     summary(job);
-    if (!(await ui.confirm(`overwrite ${overwriteText(job)} on key ${serial}?`))) {
+    if (!(await ui.confirm(`overwrite ${overwriteText(job)} on ${label}?`))) {
       ui.say("cancelled, nothing was written.", "warn");
       return ui.pause();
     }
-    const err = await ui.busy("writing", () => writeJob(job, serial));
+    const err = await ui.busy("writing", () => writeJob(job, key.serial));
     if (err) ui.say(err, "err");
-    else ui.say(`key ${serial} is done. test it on the real sign-in screen.`, "ok");
+    else ui.say(`${label} is done. test it on the real sign-in screen.`, "ok");
   } finally {
     clearJob(job);
   }
@@ -161,50 +166,52 @@ export async function programMany() {
   if (!mode) return;
   const job = await newJob();
   if (!job) return ui.pause();
-  const done: string[] = [];
-  const failed = new Map<string, string>();
+  const done = new Map<string, string>();
+  const failed = new Map<string, { label: string; err: string }>();
   try {
     summary(job);
     if (mode === "all") {
-      const serials = await allSerials();
-      if (!serials) return ui.pause();
-      ui.say(`keys: ${serials.join(", ")}`);
-      if (!(await ui.confirm(`overwrite ${overwriteText(job)} on all ${serials.length} keys?`))) {
+      const keys = await allKeys();
+      if (!keys) return ui.pause();
+      ui.say(`keys: ${keys.map(keyLabel).join("; ")}`);
+      if (!(await ui.confirm(`overwrite ${overwriteText(job)} on all ${keys.length} keys?`))) {
         ui.say("cancelled, nothing was written.", "warn");
         return ui.pause();
       }
-      for (const serial of serials) {
-        const err = await ui.busy(`writing ${serial}`, () => writeJob(job, serial));
+      for (const key of keys) {
+        const label = keyLabel(key);
+        const err = await ui.busy(`writing ${label}`, () => writeJob(job, key.serial));
         if (err) {
-          failed.set(serial, err);
-          ui.say(`${serial}: ${err}`, "err");
+          failed.set(key.serial, { label, err });
+          ui.say(`${label}: ${err}`, "err");
         } else {
-          done.push(serial);
-          ui.say(`${serial} done`, "ok");
+          done.set(key.serial, label);
+          ui.say(`${label} done`, "ok");
         }
       }
     } else {
       ui.say(`every key you plug in gets ${overwriteText(job)} overwritten without asking again.`, "warn");
       while (await ui.confirm("plug in the next key", true)) {
-        const serial = await singleSerial();
-        if (!serial) continue;
-        if (done.includes(serial)) {
-          ui.say(`key ${serial} is already done. swap in the next one.`, "warn");
+        const key = await singleKey();
+        if (!key) continue;
+        const label = keyLabel(key);
+        if (done.has(key.serial)) {
+          ui.say(`${label} is already done. swap in the next one.`, "warn");
           continue;
         }
-        const err = await ui.busy(`writing ${serial}`, () => writeJob(job, serial));
+        const err = await ui.busy(`writing ${label}`, () => writeJob(job, key.serial));
         if (err) {
-          failed.set(serial, err);
-          ui.say(`${serial}: ${err}`, "err");
+          failed.set(key.serial, { label, err });
+          ui.say(`${label}: ${err}`, "err");
         } else {
-          done.push(serial);
-          failed.delete(serial);
-          ui.say(`${serial} done, unplug it.`, "ok");
+          done.set(key.serial, label);
+          failed.delete(key.serial);
+          ui.say(`${label} done, unplug it.`, "ok");
         }
       }
     }
-    ui.say(`programmed: ${done.length}${done.length ? ` (${done.join(", ")})` : ""}`, done.length ? "ok" : "info");
-    for (const [s, e] of failed) ui.say(`failed ${s}: ${e}`, "err");
+    ui.say(`programmed: ${done.size}${done.size ? ` (${[...done.values()].join("; ")})` : ""}`, done.size ? "ok" : "info");
+    for (const { label, err } of failed.values()) ui.say(`failed ${label}: ${err}`, "err");
   } finally {
     clearJob(job);
   }
@@ -219,28 +226,31 @@ export async function wipe() {
     { name: "every key plugged in", value: "all" },
   ]);
   if (!mode) return;
-  let serials: string[] | null;
+  let keys: Key[] | null;
   if (mode === "one") {
-    const s = await singleSerial();
-    serials = s ? [s] : null;
+    const key = await singleKey();
+    keys = key ? [key] : null;
   } else {
-    serials = await allSerials();
+    keys = await allKeys();
   }
-  if (!serials) return ui.pause();
-  if (!(await ui.confirm(`wipe both slots on ${serials.join(", ")}? this can't be undone`))) {
+  if (!keys) return ui.pause();
+  for (const key of keys) ui.say(keyLabel(key));
+  const target = keys.length === 1 ? "this key" : `these ${keys.length} keys`;
+  if (!(await ui.confirm(`wipe both slots on ${target}? this can't be undone`))) {
     ui.say("cancelled, nothing was wiped.", "warn");
     return ui.pause();
   }
-  for (const serial of serials) {
-    const state = await slotStatus(serial);
+  for (const key of keys) {
+    const label = keyLabel(key);
+    const state = await slotStatus(key.serial);
     const problems: string[] = [];
     for (const slot of [1, 2] as const) {
       if (state[slot - 1] === "empty") continue;
-      const err = await ui.busy(`wiping ${serial} slot ${slot}`, () => deleteSlot(serial, slot));
+      const err = await ui.busy(`wiping ${label} slot ${slot}`, () => deleteSlot(key.serial, slot));
       if (err) problems.push(`slot ${slot}: ${err}`);
     }
-    if (problems.length) ui.say(`${serial}: ${problems.join("; ")}`, "err");
-    else ui.say(`${serial} wiped`, "ok");
+    if (problems.length) ui.say(`${label}: ${problems.join("; ")}`, "err");
+    else ui.say(`${label} wiped`, "ok");
   }
   await ui.pause();
 }
@@ -249,13 +259,13 @@ export async function checkKeys() {
   ui.screen("check keys");
   ui.say(`${await version()} at ${ykman()}`, "dim");
   try {
-    const keys = await ui.busy("looking for keys", listKeys);
-    if (keys.total === 0) ui.say("no keys found.", "err");
-    const missing = keys.total - keys.serials.length;
+    const { keys, total } = await ui.busy("looking for keys", listKeys);
+    if (total === 0) ui.say("no keys found.", "err");
+    const missing = total - keys.length;
     if (missing > 0) ui.say(`${missing} key(s) don't report a serial number.`, "warn");
-    for (const serial of keys.serials) {
-      const [a, b] = await slotStatus(serial);
-      ui.say(`key ${serial}`);
+    for (const key of keys) {
+      const [a, b] = await slotStatus(key.serial);
+      ui.say(keyLabel(key));
       ui.say(`  short press (slot 1): ${a}`, "dim");
       ui.say(`  long press (slot 2): ${b}`, "dim");
     }

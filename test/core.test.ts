@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { buildJob, writeJob, type Job } from "../src/job";
 import { loadProfiles, saveProfiles, type Profile } from "../src/store";
 import { checkPattern, checkPresses, fill, isTypeable, placeholders, staticLength } from "../src/text";
-import { deleteSlot, listKeys, slotStatus, useYkman } from "../src/ykman";
+import { deleteSlot, listKeys, parseYkmanMajor, slotStatus, useYkman } from "../src/ykman";
 
 const dir = mkdtempSync(join(tmpdir(), "keysmith-test-"));
 const log = join(dir, "calls.log");
@@ -106,9 +106,21 @@ describe("jobs", () => {
 });
 
 describe("ykman", () => {
+  test("parses the major version from ykman version output", () => {
+    expect(parseYkmanMajor("YubiKey Manager (ykman) version: 5.9.2")).toBe(5);
+    expect(parseYkmanMajor("ykman 6.0.0-beta.0")).toBe(6);
+    expect(parseYkmanMajor("garbage")).toBeNull();
+  });
+
   test("lists keys and counts ones without a serial", async () => {
     process.env.FAKE_YKMAN_KEYS = "111,222,noserial";
-    expect(await listKeys()).toEqual({ serials: ["111", "222"], total: 3 });
+    expect(await listKeys()).toEqual({
+      keys: [
+        { serial: "111", model: "YubiKey 5 NFC (5.4.3)" },
+        { serial: "222", model: "YubiKey 5 NFC (5.4.3)" },
+      ],
+      total: 3,
+    });
   });
 
   test("reads slot status", async () => {
