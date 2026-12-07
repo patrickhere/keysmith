@@ -73,6 +73,19 @@ async function singleKey(): Promise<Key | null> {
   return found.keys[0]!;
 }
 
+// lets a tech plug the key in and look again without going back through the menu
+async function retry<T>(find: () => Promise<T | null>): Promise<T | null> {
+  while (true) {
+    const found = await find();
+    if (found) return found;
+    const again = await ui.choose("", [
+      { name: "search again", value: true },
+      { name: "back", value: false },
+    ]);
+    if (!again) return null;
+  }
+}
+
 async function allKeys(): Promise<Key[] | null> {
   let found;
   try {
@@ -200,8 +213,8 @@ async function writeKey(job: Job, key: Key, blocked?: Map<string, string>): Prom
 
 export async function programOne() {
   ui.screen("program a key");
-  const key = await singleKey();
-  if (!key) return ui.pause();
+  const key = await retry(singleKey);
+  if (!key) return;
   const label = keyLabel(key);
   ui.say(`found ${label}`, "dim");
   const job = await newJob();
@@ -235,8 +248,8 @@ export async function programMany() {
   try {
     summary(job);
     if (mode === "all") {
-      const keys = await allKeys();
-      if (!keys) return ui.pause();
+      const keys = await retry(allKeys);
+      if (!keys) return;
       ui.say(`keys: ${keys.map(keyLabel).join("; ")}`);
       if (!(await ui.confirm(`overwrite ${overwriteText(job)} on all ${keys.length} keys?`))) {
         ui.say("cancelled, nothing was written.", "warn");
@@ -296,12 +309,12 @@ export async function wipe() {
   if (!mode) return;
   let keys: Key[] | null;
   if (mode === "one") {
-    const key = await singleKey();
+    const key = await retry(singleKey);
     keys = key ? [key] : null;
   } else {
-    keys = await allKeys();
+    keys = await retry(allKeys);
   }
-  if (!keys) return ui.pause();
+  if (!keys) return;
   for (const key of keys) ui.say(keyLabel(key));
   const target = keys.length === 1 ? "this key" : `these ${keys.length} keys`;
   if (!(await ui.confirm(`wipe both slots on ${target}? this can't be undone`))) {

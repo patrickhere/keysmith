@@ -170,3 +170,21 @@ test("the update notice stays under the title when the screen changes", async ()
   expect(next[next.findIndex((line) => line.includes("next screen")) + 1]).toContain(notice);
   appUi.notice("");
 });
+
+test("search again finds a key plugged in after the first look", async () => {
+  process.env.FAKE_YKMAN_KEYS = "";
+  try {
+    const flow = programOne();
+    await until("no key found");
+    expect(await until("search again")).toContain("back");
+    process.env.FAKE_YKMAN_KEYS = "111";
+    await enter();
+    await until("which profile");
+    ui.mockInput.pressEscape();
+    await until("done");
+    await enter();
+    await flow;
+  } finally {
+    process.env.FAKE_YKMAN_KEYS = "111";
+  }
+});
