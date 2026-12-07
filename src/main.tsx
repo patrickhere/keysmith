@@ -21,15 +21,24 @@ async function ensureYkman(): Promise<boolean> {
       console.log(plan.manual);
       return false;
     }
-    const proc = Bun.spawn(plan.command, { stdio: ["inherit", "inherit", "inherit"] });
-    if ((await proc.exited) !== 0) {
-      console.log("the install didn't finish.");
-      console.log(plan.manual);
-      return false;
-    }
+    const terminal = { stdin: "inherit", stdout: "inherit", stderr: "inherit" } as const;
+    let code = await Bun.spawn(plan.command, terminal).exited;
     path = findYkman();
+    const registered = async () =>
+      (await Bun.spawn(["winget", "list", "--id", "Yubico.YubiKeyManagerCLI", "-e"], { stdout: "ignore", stderr: "ignore" }).exited) === 0;
+    if (!path && process.platform === "win32" && (await registered())) {
+      const reinstall = prompt("winget thinks ykman is installed but the files are missing. reinstall it? (y/N)");
+      if (/^y(es)?$/i.test(reinstall?.trim() ?? "")) {
+        await Bun.spawn(["winget", "uninstall", "--id", "Yubico.YubiKeyManagerCLI", "-e"], terminal).exited;
+        code = await Bun.spawn(plan.command, terminal).exited;
+        path = findYkman();
+      }
+    }
     if (!path) {
-      console.log("ykman installed but keysmith can't find it yet. open a new terminal and run keysmith again.");
+      console.log(code === 0
+        ? "ykman installed but keysmith can't find it yet. open a new terminal and run keysmith again."
+        : "the install didn't finish.");
+      console.log(plan.manual);
       return false;
     }
   }
