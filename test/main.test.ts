@@ -183,3 +183,40 @@ test.each(["win32", "linux"] as const)("update now closes the renderer, then lau
   expect(calls[0]!.argv.join(" ")).toContain("keysmith.hartforge.dev/install");
   expect(opened).toBe(platform === "win32");
 });
+
+test.each(["--help", "-h"])("%s prints usage without starting anything", async (flag) => {
+  process.env.KEYSMITH_YKMAN = "/does/not/exist";
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    expect(await main([flag], async () => {
+      throw new Error("help opened the TUI");
+    })).toBe(0);
+    const text = log.mock.calls.flat().join("\n");
+    for (const word of ["--version", "--help", "--purge", "KEYSMITH_NO_UPDATE_CHECK", "KEYSMITH_HOME", "KEYSMITH_YKMAN"]) expect(text).toContain(word);
+    expect(log).toHaveBeenCalledTimes(1);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test("startup sets the terminal title before the renderer starts", async () => {
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+  Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+  const write = spyOn(process.stdout, "write").mockImplementation(() => true);
+  const screen = await createTestRenderer({ width: 120, height: 40 });
+  let before = false;
+  const flow = main([], async () => {
+    before = write.mock.calls.some(([text]) => text === "\x1b]0;keysmith\x07");
+    return screen.renderer;
+  });
+  try {
+    await waitFor(screen, "what do you want to do");
+  } finally {
+    screen.renderer.destroy();
+    write.mockRestore();
+    if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
+    else delete (process.stdout as { isTTY?: boolean }).isTTY;
+  }
+  expect(await flow).toBe(0);
+  expect(before).toBe(true);
+});

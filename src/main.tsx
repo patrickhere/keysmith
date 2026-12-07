@@ -53,10 +53,26 @@ async function ensureYkman(): Promise<boolean> {
   return true;
 }
 
+const HELP = `keysmith programs yubikey static passwords from saved profiles.
+
+flags:
+  --version  print the version
+  --help     show this text
+  --purge    remove saved profiles, passwords and settings
+
+environment:
+  KEYSMITH_NO_UPDATE_CHECK  set it to skip the check for a newer release
+  KEYSMITH_HOME             folder for keysmith's settings instead of the default
+  KEYSMITH_YKMAN            path to the ykman to use instead of the one on PATH`;
+
 export async function main(args = process.argv, createRenderer = createCliRenderer, launch: Launch = launchUpdate): Promise<number> {
   const runningVersion = process.env.KEYSMITH_VERSION ?? "dev";
   if (args.includes("--version")) {
     console.log(`keysmith ${runningVersion}`);
+    return 0;
+  }
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(HELP);
     return 0;
   }
   if (args.includes("--purge")) return purgeSettings();
@@ -66,6 +82,7 @@ export async function main(args = process.argv, createRenderer = createCliRender
     return 1;
   }
 
+  if (process.stdout.isTTY) process.stdout.write("\x1b]0;keysmith\x07");
   const renderer = await createRenderer({ exitOnCtrlC: true });
   // ctrl+c can destroy the renderer while a flow is still waiting for input.
   const closed = new Promise<void>((resolve) => renderer.once("destroy", resolve));
