@@ -1,0 +1,114 @@
+import { afterAll, expect, mock, test } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { testRender } from "@opentui/solid";
+import * as realStore from "../src/store";
+
+const dir = mkdtempSync(join(tmpdir(), "keysmith-ui-"));
+const log = join(dir, "calls.log");
+const wrapper = join(dir, "ykman");
+writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fake-ykman.ts")}" "$@"\n`);
+chmodSync(wrapper, 0o755);
+process.env.FAKE_YKMAN_LOG = log;
+process.env.FAKE_YKMAN_KEYS = "111";
+process.env.KEYSMITH_HOME = join(dir, "home");
+
+// the test box has no keyring daemon, so the keychain is swapped for a map
+const keychain = new Map<string, string>();
+mock.module("../src/store", () => ({
+  ...realStore,
+  savePattern: async (id: string, v: string) => void keychain.set(id, v),
+  readPattern: async (id: string) => keychain.get(id)!,
+  deletePattern: async (id: string) => void keychain.delete(id),
+}));
+
+const { App } = await import("../src/ui");
+const { mainMenu } = await import("../src/flows");
+const { useYkman } = await import("../src/ykman");
+useYkman(wrapper);
+
+const ui = await testRender(() => <App />, { width: 100, height: 40 });
+afterAll(() => ui.renderer.destroy());
+
+async function frame(): Promise<string> {
+  await Bun.sleep(80);
+  await ui.renderOnce();
+  return ui.captureCharFrame();
+}
+
+async function until(text: string): Promise<string> {
+  for (let i = 0; i < 50; i++) {
+    const f = await frame();
+    if (f.includes(text)) return f;
+  }
+  throw new Error(`never saw "${text}" in:\n${await frame()}`);
+}
+
+async function enter() {
+  ui.mockInput.pressEnter();
+  await frame();
+}
+
+async function type(text: string) {
+  await ui.mockInput.typeText(text);
+  await enter();
+}
+
+async function down(n: number) {
+  for (let i = 0; i < n; i++) ui.mockInput.pressArrow("down");
+  await frame();
+}
+
+test("add a profile, then program a key with it", async () => {
+  void mainMenu();
+  await until("what do you want to do");
+  await down(2);
+  await enter();
+  await until("add a profile");
+  await enter();
+
+  await until("profile name");
+  await type("client a");
+  await until("password");
+  await ui.mockInput.typeText("Gate{vlan}#");
+  const masked = await frame();
+  expect(masked).toContain("***********");
+  expect(masked).not.toContain("Gate{vlan}");
+  await enter();
+  await until("type it again");
+  await type("Gate{vlan}#");
+  await until("username");
+  await type("admin");
+  await until("short press types");
+  await enter();
+  await until("long press");
+  await enter();
+  await until("press enter after typing");
+  await enter();
+  expect(await until("saved client a.")).toContain("saved client a.");
+  await enter();
+  await until("edit a profile");
+  ui.mockInput.pressEscape();
+
+  await until("what do you want to do");
+  await enter();
+  await until("which profile");
+  await enter();
+  await until("value for {vlan}");
+  await type("1234");
+  await until("overwrite the short press and the long press on key 111?");
+  await down(1);
+  await enter();
+  const done = await until("key 111 is done");
+  expect(done).not.toContain("Gate1234");
+
+  const writes = readFileSync(log, "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l))
+    .filter((c) => c.args.includes("static"));
+  expect(writes.map((c) => c.stdin)).toEqual(["Gate1234#\n", "admin\tGate1234#\n"]);
+  expect(keychain.size).toBe(1);
+  expect(readFileSync(join(dir, "home", "settings.json"), "utf8")).not.toContain("Gate");
+}, 30000);

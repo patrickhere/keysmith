@@ -1,0 +1,57 @@
+import "./env";
+import { createCliRenderer } from "@opentui/core";
+import { render } from "@opentui/solid";
+import { mainMenu } from "./flows";
+import { App } from "./ui";
+import { findYkman, installPlan, useYkman } from "./ykman";
+
+// runs before the tui starts so installers get a normal terminal for their own prompts
+async function ensureYkman(): Promise<boolean> {
+  let path = findYkman();
+  if (!path) {
+    console.log("keysmith needs ykman (yubikey manager cli) and it isn't installed.");
+    const plan = installPlan();
+    if (!plan.command) {
+      console.log(plan.manual);
+      return false;
+    }
+    const answer = prompt(`install it now with: ${plan.command.join(" ")}? (Y/n)`);
+    if (answer === null || (answer.trim() && !/^y(es)?$/i.test(answer.trim()))) {
+      console.log(plan.manual);
+      return false;
+    }
+    const proc = Bun.spawn(plan.command, { stdio: ["inherit", "inherit", "inherit"] });
+    if ((await proc.exited) !== 0) {
+      console.log("the install didn't finish.");
+      console.log(plan.manual);
+      return false;
+    }
+    path = findYkman();
+    if (!path) {
+      console.log("ykman installed but keysmith can't find it yet. open a new terminal and run keysmith again.");
+      return false;
+    }
+  }
+  useYkman(path);
+  return true;
+}
+
+if (process.argv.includes("--version")) {
+  console.log("keysmith 0.1.0");
+  process.exit(0);
+}
+
+if (!(await ensureYkman())) {
+  if (process.platform === "win32") prompt("press enter to close");
+  process.exit(1);
+}
+
+const renderer = await createCliRenderer({ exitOnCtrlC: true });
+// ctrl+c destroys the renderer while a flow may still be waiting, so exit from here
+renderer.on("destroy", () => process.exit(0));
+try {
+  await render(App, renderer);
+  await mainMenu();
+} finally {
+  renderer.destroy();
+}

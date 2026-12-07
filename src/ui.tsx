@@ -1,0 +1,172 @@
+import { useKeyboard, usePaste, useTerminalDimensions } from "@opentui/solid";
+import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
+
+export type Tone = "info" | "ok" | "warn" | "err" | "dim";
+export type Choice<T> = { name: string; value: T; description?: string };
+
+type Prompt =
+  | { kind: "text"; label: string; initial: string; resolve: (v: string | null) => void }
+  | { kind: "secret"; label: string; resolve: (v: string | null) => void }
+  | { kind: "choice"; label: string; options: Choice<unknown>[]; resolve: (v: unknown) => void }
+  | { kind: "busy"; label: string };
+
+const ACCENT = "#c9a227";
+const TONES: Record<Tone, string> = {
+  info: "#d4d4d4",
+  ok: "#8fbf6a",
+  warn: "#e2b54d",
+  err: "#e07060",
+  dim: "#808080",
+};
+
+const [title, setTitle] = createSignal("");
+const [lines, setLines] = createSignal<{ text: string; tone: Tone }[]>([]);
+const [prompt, setPrompt] = createSignal<Prompt | null>(null);
+
+function ask<T>(make: (resolve: (v: T) => void) => Prompt): Promise<T> {
+  return new Promise((resolve) => {
+    setPrompt(
+      make((v: T) => {
+        setPrompt(null);
+        resolve(v);
+      }),
+    );
+  });
+}
+
+export const ui = {
+  screen(name: string) {
+    setTitle(name);
+    setLines([]);
+  },
+  say(text: string, tone: Tone = "info") {
+    setLines((l) => [...l, { text, tone }]);
+  },
+  text(label: string, initial = ""): Promise<string | null> {
+    return ask((resolve) => ({ kind: "text", label, initial, resolve }));
+  },
+  secret(label: string): Promise<string | null> {
+    return ask((resolve) => ({ kind: "secret", label, resolve }));
+  },
+  choose<T>(label: string, options: Choice<T>[]): Promise<T | null> {
+    return ask((resolve) => ({ kind: "choice", label, options, resolve: resolve as (v: unknown) => void }));
+  },
+  // null means esc, which callers treat as cancel
+  confirm(label: string, yesFirst = false): Promise<boolean | null> {
+    const yes = { name: "yes", value: true };
+    const no = { name: "no", value: false };
+    return ui.choose(label, yesFirst ? [yes, no] : [no, yes]);
+  },
+  async pause(label = "done") {
+    await ui.choose(label, [{ name: "back", value: true }]);
+  },
+  async busy<T>(label: string, work: () => Promise<T>): Promise<T> {
+    setPrompt({ kind: "busy", label });
+    try {
+      return await work();
+    } finally {
+      setPrompt(null);
+    }
+  },
+};
+
+function TextPrompt(props: { p: Extract<Prompt, { kind: "text" }> }) {
+  return (
+    <box flexDirection="column">
+      <text fg={ACCENT}>{props.p.label}</text>
+      <input focused value={props.p.initial} onSubmit={(v: string) => props.p.resolve(v.trim())} />
+    </box>
+  );
+}
+
+// opentui's input has no masking, so this keeps the secret in a signal and only draws stars
+function SecretPrompt(props: { p: Extract<Prompt, { kind: "secret" }> }) {
+  const [secret, setSecret] = createSignal("");
+  onCleanup(() => setSecret(""));
+  usePaste((event) => {
+    event.preventDefault();
+    if (event.metadata?.kind === "binary") return;
+    const value = new TextDecoder().decode(event.bytes);
+    if (!/\p{Cc}/u.test(value)) setSecret((s) => s + value);
+  });
+  useKeyboard((key) => {
+    if (key.ctrl || key.meta || key.name === "escape") return;
+    key.preventDefault();
+    if (key.name === "return" || key.name === "kpenter" || key.name === "linefeed") {
+      const value = secret();
+      setSecret("");
+      props.p.resolve(value);
+    } else if (key.name === "backspace") {
+      setSecret((s) => s.slice(0, -1));
+    } else if (key.sequence && !/\p{Cc}/u.test(key.sequence)) {
+      setSecret((s) => s + key.sequence);
+    }
+  });
+  return (
+    <box flexDirection="column">
+      <text fg={ACCENT}>{props.p.label}</text>
+      <text>{"*".repeat(secret().length) || " "}</text>
+    </box>
+  );
+}
+
+function ChoicePrompt(props: { p: Extract<Prompt, { kind: "choice" }> }) {
+  const options = props.p.options.map((o) => ({ name: o.name, description: o.description ?? "", value: o.value }));
+  const withDesc = options.some((o) => o.description);
+  return (
+    <box flexDirection="column">
+      <text fg={ACCENT}>{props.p.label}</text>
+      <select
+        focused
+        options={options}
+        showDescription={withDesc}
+        height={Math.min(options.length * (withDesc ? 2 : 1), 16)}
+        selectedTextColor="#000000"
+        selectedBackgroundColor={ACCENT}
+        onSelect={(_i: number, o: { value?: unknown } | null) => {
+          if (o) props.p.resolve(o.value);
+        }}
+      />
+    </box>
+  );
+}
+
+export function App() {
+  const dims = useTerminalDimensions();
+  useKeyboard((key) => {
+    const p = prompt();
+    if (key.name === "escape" && p && p.kind !== "busy") p.resolve(null);
+  });
+  return (
+    <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} width="100%" height="100%">
+      <ascii_font text="keysmith" font={dims().width >= 70 ? "block" : "tiny"} color={ACCENT} flexShrink={0} />
+      <text fg={TONES.dim} flexShrink={0}>{title()}</text>
+      <scrollbox flexGrow={1} stickyScroll stickyStart="bottom" marginTop={1}>
+        <For each={lines()}>{(l) => <text fg={TONES[l.tone]}>{l.text}</text>}</For>
+      </scrollbox>
+      <box flexDirection="column" flexShrink={0} marginTop={1}>
+        <Show when={prompt()} keyed>
+        {(p) => (
+          <Switch>
+            <Match when={p.kind === "text"}>
+              <TextPrompt p={p as Extract<Prompt, { kind: "text" }>} />
+            </Match>
+            <Match when={p.kind === "secret"}>
+              <SecretPrompt p={p as Extract<Prompt, { kind: "secret" }>} />
+            </Match>
+            <Match when={p.kind === "choice"}>
+              <ChoicePrompt p={p as Extract<Prompt, { kind: "choice" }>} />
+            </Match>
+            <Match when={p.kind === "busy"}>
+              <text fg={TONES.dim}>{p.label}...</text>
+            </Match>
+          </Switch>
+        )}
+        </Show>
+      </box>
+      <text fg={TONES.dim} marginTop={1} flexShrink={0}>
+        arrows and enter to pick, esc goes back, ctrl+c quits
+      </text>
+    </box>
+  );
+}

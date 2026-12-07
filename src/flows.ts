@@ -1,0 +1,534 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { buildJob, clearJob, overwriteText, writeJob, type Job } from "./job";
+import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./share";
+import { deletePattern, loadProfiles, readPattern, savePattern, saveProfiles, type Profile } from "./store";
+import { checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
+import { ui } from "./ui";
+import { deleteSlot, listKeys, slotStatus, version, ykman } from "./ykman";
+
+const PRESS_CHOICES = [
+  { name: "password", value: "password" as PressMode },
+  { name: "username, tab, password", value: "login" as PressMode },
+  { name: "nothing, leave that slot alone", value: "none" as PressMode },
+];
+
+function currentFirst<T>(list: { name: string; value: T }[], current: T) {
+  return [...list.filter((o) => o.value === current), ...list.filter((o) => o.value !== current)];
+}
+
+function describe(p: Profile) {
+  const enter = p.enter ? ", then enter" : "";
+  ui.say(p.name);
+  if (p.username) ui.say(`  username: ${p.username}`, "dim");
+  ui.say(`  short press: ${pressLabel(p.short)}${enter}`, "dim");
+  ui.say(`  long press: ${pressLabel(p.long)}${enter}`, "dim");
+}
+
+function pickProfile(profiles: Profile[], label: string) {
+  return ui.choose(label, profiles.map((p) => ({ name: p.name, value: p })));
+}
+
+// handles quotes and escaped spaces from dragging a file into the terminal
+function cleanPath(input: string): string {
+  let p = input.trim();
+  if ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) p = p.slice(1, -1);
+  if (process.platform !== "win32") p = p.replace(/\\ /g, " ");
+  if (p === "~" || p.startsWith("~/")) p = join(homedir(), p.slice(1));
+  return p;
+}
+
+function today(): string {
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${two(d.getMonth() + 1)}-${two(d.getDate())}-${d.getFullYear()}`;
+}
+
+async function singleSerial(): Promise<string | null> {
+  let keys;
+  try {
+    keys = await ui.busy("looking for keys", listKeys);
+  } catch (e) {
+    ui.say((e as Error).message, "err");
+    return null;
+  }
+  if (keys.total === 0) {
+    ui.say("no key found. plug one in and try again.", "err");
+    if (process.platform === "linux") ui.say("if it's plugged in, your user may not have access to it. see the readme.", "dim");
+    return null;
+  }
+  if (keys.total > 1) {
+    ui.say(`${keys.total} keys are plugged in. unplug all but one, or use program multiple keys.`, "err");
+    return null;
+  }
+  if (keys.serials.length !== 1) {
+    ui.say("this key doesn't report a serial number, so keysmith can't target it safely.", "err");
+    return null;
+  }
+  return keys.serials[0]!;
+}
+
+async function allSerials(): Promise<string[] | null> {
+  let keys;
+  try {
+    keys = await ui.busy("looking for keys", listKeys);
+  } catch (e) {
+    ui.say((e as Error).message, "err");
+    return null;
+  }
+  if (keys.total === 0) {
+    ui.say("no keys found.", "err");
+    return null;
+  }
+  const missing = keys.total - keys.serials.length;
+  if (missing > 0) {
+    ui.say(`${missing} plugged in key(s) don't report a serial number. unplug them and try again.`, "err");
+    return null;
+  }
+  return keys.serials;
+}
+
+async function newJob(): Promise<Job | null> {
+  const profiles = loadProfiles();
+  if (profiles.length === 0) {
+    ui.say("no profiles yet. add one from profiles first.", "warn");
+    return null;
+  }
+  const profile = await pickProfile(profiles, "which profile");
+  if (!profile) return null;
+  let pattern: string;
+  try {
+    pattern = await ui.busy("reading the password from the keychain", () => readPattern(profile.id));
+  } catch (e) {
+    ui.say((e as Error).message, "err");
+    return null;
+  }
+  const values: Record<string, string> = Object.create(null);
+  for (const name of placeholders(pattern)) {
+    while (true) {
+      const v = await ui.text(`value for {${name}}`);
+      if (v === null) return null;
+      const problem = checkValue(v);
+      if (!problem) {
+        values[name] = v;
+        break;
+      }
+      ui.say(problem, "err");
+    }
+  }
+  const job = buildJob(profile, pattern, values);
+  if (typeof job === "string") {
+    ui.say(job, "err");
+    return null;
+  }
+  return job;
+}
+
+function summary(job: Job) {
+  describe(job.profile);
+  for (const [k, v] of Object.entries(job.values)) ui.say(`  {${k}} = ${v}`, "dim");
+}
+
+export async function programOne() {
+  ui.screen("program a key");
+  const serial = await singleSerial();
+  if (!serial) return ui.pause();
+  ui.say(`key ${serial} found`, "dim");
+  const job = await newJob();
+  if (!job) return ui.pause();
+  try {
+    summary(job);
+    if (!(await ui.confirm(`overwrite ${overwriteText(job)} on key ${serial}?`))) {
+      ui.say("cancelled, nothing was written.", "warn");
+      return ui.pause();
+    }
+    const err = await ui.busy("writing", () => writeJob(job, serial));
+    if (err) ui.say(err, "err");
+    else ui.say(`key ${serial} is done. test it on the real sign-in screen.`, "ok");
+  } finally {
+    clearJob(job);
+  }
+  await ui.pause();
+}
+
+export async function programMany() {
+  ui.screen("program multiple keys");
+  const mode = await ui.choose("how", [
+    { name: "every key plugged in right now", value: "all" },
+    { name: "one after another, swapping keys between writes", value: "swap" },
+  ]);
+  if (!mode) return;
+  const job = await newJob();
+  if (!job) return ui.pause();
+  const done: string[] = [];
+  const failed = new Map<string, string>();
+  try {
+    summary(job);
+    if (mode === "all") {
+      const serials = await allSerials();
+      if (!serials) return ui.pause();
+      ui.say(`keys: ${serials.join(", ")}`);
+      if (!(await ui.confirm(`overwrite ${overwriteText(job)} on all ${serials.length} keys?`))) {
+        ui.say("cancelled, nothing was written.", "warn");
+        return ui.pause();
+      }
+      for (const serial of serials) {
+        const err = await ui.busy(`writing ${serial}`, () => writeJob(job, serial));
+        if (err) {
+          failed.set(serial, err);
+          ui.say(`${serial}: ${err}`, "err");
+        } else {
+          done.push(serial);
+          ui.say(`${serial} done`, "ok");
+        }
+      }
+    } else {
+      ui.say(`every key you plug in gets ${overwriteText(job)} overwritten without asking again.`, "warn");
+      while (await ui.confirm("plug in the next key", true)) {
+        const serial = await singleSerial();
+        if (!serial) continue;
+        if (done.includes(serial)) {
+          ui.say(`key ${serial} is already done. swap in the next one.`, "warn");
+          continue;
+        }
+        const err = await ui.busy(`writing ${serial}`, () => writeJob(job, serial));
+        if (err) {
+          failed.set(serial, err);
+          ui.say(`${serial}: ${err}`, "err");
+        } else {
+          done.push(serial);
+          failed.delete(serial);
+          ui.say(`${serial} done, unplug it.`, "ok");
+        }
+      }
+    }
+    ui.say(`programmed: ${done.length}${done.length ? ` (${done.join(", ")})` : ""}`, done.length ? "ok" : "info");
+    for (const [s, e] of failed) ui.say(`failed ${s}: ${e}`, "err");
+  } finally {
+    clearJob(job);
+  }
+  await ui.pause();
+}
+
+export async function wipe() {
+  ui.screen("wipe");
+  ui.say("clears both slots so the key types nothing.");
+  const mode = await ui.choose("which keys", [
+    { name: "the one key plugged in", value: "one" },
+    { name: "every key plugged in", value: "all" },
+  ]);
+  if (!mode) return;
+  let serials: string[] | null;
+  if (mode === "one") {
+    const s = await singleSerial();
+    serials = s ? [s] : null;
+  } else {
+    serials = await allSerials();
+  }
+  if (!serials) return ui.pause();
+  if (!(await ui.confirm(`wipe both slots on ${serials.join(", ")}? this can't be undone`))) {
+    ui.say("cancelled, nothing was wiped.", "warn");
+    return ui.pause();
+  }
+  for (const serial of serials) {
+    const state = await slotStatus(serial);
+    const problems: string[] = [];
+    for (const slot of [1, 2] as const) {
+      if (state[slot - 1] === "empty") continue;
+      const err = await ui.busy(`wiping ${serial} slot ${slot}`, () => deleteSlot(serial, slot));
+      if (err) problems.push(`slot ${slot}: ${err}`);
+    }
+    if (problems.length) ui.say(`${serial}: ${problems.join("; ")}`, "err");
+    else ui.say(`${serial} wiped`, "ok");
+  }
+  await ui.pause();
+}
+
+export async function checkKeys() {
+  ui.screen("check keys");
+  ui.say(`${await version()} at ${ykman()}`, "dim");
+  try {
+    const keys = await ui.busy("looking for keys", listKeys);
+    if (keys.total === 0) ui.say("no keys found.", "err");
+    const missing = keys.total - keys.serials.length;
+    if (missing > 0) ui.say(`${missing} key(s) don't report a serial number.`, "warn");
+    for (const serial of keys.serials) {
+      const [a, b] = await slotStatus(serial);
+      ui.say(`key ${serial}`);
+      ui.say(`  short press (slot 1): ${a}`, "dim");
+      ui.say(`  long press (slot 2): ${b}`, "dim");
+    }
+  } catch (e) {
+    ui.say((e as Error).message, "err");
+  }
+  await ui.pause();
+}
+
+async function askPattern(): Promise<string | null> {
+  ui.say("put {name} anywhere a value changes per job, like Word{vlan}Word! or {site}Pass1.", "dim");
+  ui.say("keysmith asks for each value when you program a key.", "dim");
+  while (true) {
+    const a = await ui.secret("password");
+    if (a === null) return null;
+    const b = await ui.secret("type it again");
+    if (b === null) return null;
+    if (a !== b) {
+      ui.say("they didn't match, try again.", "err");
+      continue;
+    }
+    const problem = checkPattern(a);
+    if (!problem) return a;
+    ui.say(problem, "err");
+  }
+}
+
+async function askUsername(current: string): Promise<string | null> {
+  while (true) {
+    const name = await ui.text("username (blank for none)", current);
+    if (name === null) return null;
+    const problem = checkUsername(name);
+    if (!problem) return name;
+    ui.say(problem, "err");
+  }
+}
+
+async function askShape(base: Omit<Profile, "id" | "name">): Promise<Omit<Profile, "id" | "name"> | null> {
+  while (true) {
+    const username = await askUsername(base.username);
+    if (username === null) return null;
+    const short = await ui.choose("short press types", currentFirst(PRESS_CHOICES, base.short));
+    if (short === null) return null;
+    const long = await ui.choose("long press (hold about 3 seconds) types", currentFirst(PRESS_CHOICES, base.long));
+    if (long === null) return null;
+    const enter = await ui.choose("press enter after typing", currentFirst([{ name: "yes", value: true }, { name: "no", value: false }], base.enter));
+    if (enter === null) return null;
+    const problem = checkPresses(short, long, username);
+    if (!problem) return { username, short, long, enter };
+    ui.say(problem, "err");
+  }
+}
+
+async function askName(profiles: Profile[], current = "", selfId = ""): Promise<string | null> {
+  while (true) {
+    const name = await ui.text("profile name (shown in lists, not secret)", current);
+    if (!name) return null;
+    if (!profiles.some((p) => p.name === name && p.id !== selfId)) return name;
+    ui.say("that name is already used.", "err");
+  }
+}
+
+async function addProfile() {
+  ui.screen("new profile");
+  const profiles = loadProfiles();
+  const name = await askName(profiles);
+  if (!name) return;
+  const pattern = await askPattern();
+  if (pattern === null) return;
+  const shape = await askShape({ username: "", short: "password", long: "login", enter: true });
+  if (!shape) return;
+  const profile: Profile = { id: crypto.randomUUID(), name, ...shape };
+  try {
+    await ui.busy("saving to the keychain", () => savePattern(profile.id, pattern));
+    saveProfiles([...profiles, profile]);
+    ui.say(`saved ${name}.`, "ok");
+  } catch (e) {
+    ui.say(`couldn't save: ${(e as Error).message}`, "err");
+  }
+  await ui.pause();
+}
+
+async function editProfile() {
+  ui.screen("edit profile");
+  const profiles = loadProfiles();
+  const old = await pickProfile(profiles, "edit which profile");
+  if (!old) return;
+  const name = await askName(profiles, old.name, old.id);
+  if (!name) return;
+  const shape = await askShape(old);
+  if (!shape) return;
+  const change = await ui.confirm("change the password too?");
+  if (change === null) return;
+  let pattern: string | null = null;
+  if (change) {
+    pattern = await askPattern();
+    if (pattern === null) return;
+  }
+  // a new password goes in under a new id, so a failed settings write can't leave
+  // the old settings pointing at the new password
+  const updated: Profile = { id: pattern === null ? old.id : crypto.randomUUID(), name, ...shape };
+  try {
+    if (pattern !== null) await ui.busy("saving to the keychain", () => savePattern(updated.id, pattern!));
+    try {
+      saveProfiles(profiles.map((p) => (p.id === old.id ? updated : p)));
+    } catch (e) {
+      if (pattern !== null) await deletePattern(updated.id).catch(() => {});
+      throw e;
+    }
+    if (pattern !== null) await deletePattern(old.id).catch(() => {});
+    ui.say(`saved ${name}.`, "ok");
+  } catch (e) {
+    ui.say(`couldn't save: ${(e as Error).message}`, "err");
+  }
+  await ui.pause();
+}
+
+async function removeProfile() {
+  ui.screen("remove profile");
+  const profiles = loadProfiles();
+  const p = await pickProfile(profiles, "remove which profile");
+  if (!p) return;
+  if (!(await ui.confirm(`remove ${p.name}?`))) return;
+  try {
+    await ui.busy("removing the password from the keychain", () => deletePattern(p.id));
+    saveProfiles(profiles.filter((x) => x.id !== p.id));
+    ui.say(`removed ${p.name}.`, "ok");
+  } catch (e) {
+    ui.say(`couldn't remove it from the keychain, so the profile stays: ${(e as Error).message}`, "err");
+  }
+  await ui.pause();
+}
+
+export async function manageProfiles() {
+  while (true) {
+    ui.screen("profiles");
+    const profiles = loadProfiles();
+    if (profiles.length === 0) ui.say("no profiles yet.", "dim");
+    for (const p of profiles) describe(p);
+    const options = [{ name: "add a profile", value: "add" }];
+    if (profiles.length) options.push({ name: "edit a profile", value: "edit" }, { name: "remove a profile", value: "remove" });
+    const pick = await ui.choose("profiles", options);
+    if (pick === "add") await addProfile();
+    else if (pick === "edit") await editProfile();
+    else if (pick === "remove") await removeProfile();
+    else return;
+  }
+}
+
+async function askNewPassphrase(): Promise<string | null> {
+  ui.say(`pick a passphrase of at least ${MIN_PASSPHRASE} characters, four random words works well.`, "dim");
+  ui.say("send it to your teammates a different way than the file.", "dim");
+  while (true) {
+    const a = await ui.secret("passphrase");
+    if (a === null) return null;
+    if (a.length < MIN_PASSPHRASE) {
+      ui.say(`that's ${a.length} characters, it needs at least ${MIN_PASSPHRASE}.`, "err");
+      continue;
+    }
+    const b = await ui.secret("type it again");
+    if (b === null) return null;
+    if (a === b) return a;
+    ui.say("they didn't match, try again.", "err");
+  }
+}
+
+export async function exportFlow() {
+  ui.screen("export profiles");
+  const profiles = loadProfiles();
+  if (profiles.length === 0) {
+    ui.say("no profiles to export.", "warn");
+    return ui.pause();
+  }
+  const chosen = new Set(profiles.map((p) => p.id));
+  while (true) {
+    const pick = await ui.choose<string>("pick what goes in the file", [
+      { name: `export ${chosen.size} profile(s)`, value: "go" },
+      ...profiles.map((p) => ({ name: `[${chosen.has(p.id) ? "x" : " "}] ${p.name}`, value: p.id })),
+    ]);
+    if (pick === null) return;
+    if (pick === "go") break;
+    if (chosen.has(pick)) chosen.delete(pick);
+    else chosen.add(pick);
+  }
+  if (chosen.size === 0) {
+    ui.say("nothing picked.", "warn");
+    return ui.pause();
+  }
+  const path = await ui.text("save to", join(homedir(), `keysmith-${today()}.keysmith`));
+  if (!path) return;
+  const target = cleanPath(path);
+  if (existsSync(target) && !(await ui.confirm(`${target} already exists. overwrite it?`))) return;
+  const passphrase = await askNewPassphrase();
+  if (passphrase === null) return;
+  try {
+    await ui.busy("encrypting", () => exportProfiles(profiles.filter((p) => chosen.has(p.id)), passphrase, target));
+    ui.say(`saved ${chosen.size} profile(s) to ${target}`, "ok");
+    ui.say("the passwords inside are encrypted. without the passphrase the file is useless.", "dim");
+  } catch (e) {
+    ui.say(`couldn't export: ${(e as Error).message}`, "err");
+  }
+  await ui.pause();
+}
+
+export async function importFlow() {
+  ui.screen("import profiles");
+  const path = await ui.text("path to the .keysmith file (you can drag it in)");
+  if (!path) return;
+  const source = cleanPath(path);
+  const passphrase = await ui.secret("passphrase");
+  if (passphrase === null) return;
+  let incoming;
+  try {
+    incoming = await ui.busy("decrypting", () => readExport(source, passphrase));
+  } catch (e) {
+    ui.say((e as Error).message, "err");
+    return ui.pause();
+  }
+  ui.say(`the file has ${incoming.length} profile(s):`);
+  for (const s of incoming) describe({ ...s, id: "" });
+  const existing = new Set(loadProfiles().map((p) => p.name));
+  const clashes = incoming.filter((s) => existing.has(s.name)).map((s) => s.name);
+  let replace = false;
+  if (clashes.length) {
+    ui.say(`already here: ${clashes.join(", ")}`, "warn");
+    const pick = await ui.choose("for profiles you already have", [
+      { name: "keep mine, skip those", value: false },
+      { name: "replace mine with the file's", value: true },
+    ]);
+    if (pick === null) return;
+    replace = pick;
+  } else if (!(await ui.confirm(`import ${incoming.length} profile(s)?`, true))) {
+    return;
+  }
+  try {
+    const r = await ui.busy("saving to the keychain", () => importProfiles(incoming, replace));
+    if (r.added.length) ui.say(`added: ${r.added.join(", ")}`, "ok");
+    if (r.replaced.length) ui.say(`replaced: ${r.replaced.join(", ")}`, "ok");
+    if (r.skipped.length) ui.say(`skipped: ${r.skipped.join(", ")}`, "dim");
+  } catch (e) {
+    ui.say(`couldn't import: ${(e as Error).message}`, "err");
+  }
+  await ui.pause();
+}
+
+export async function mainMenu(): Promise<void> {
+  while (true) {
+    let count = 0;
+    try {
+      count = loadProfiles().length;
+    } catch (e) {
+      ui.screen("");
+      ui.say((e as Error).message, "err");
+      await ui.pause("quit");
+      return;
+    }
+    ui.screen(`profiles: ${count}`);
+    const pick = await ui.choose("what do you want to do", [
+      { name: "program a key", value: programOne },
+      { name: "program multiple keys", value: programMany },
+      { name: "profiles", value: manageProfiles },
+      { name: "check keys", value: checkKeys },
+      { name: "wipe", value: wipe },
+      { name: "export profiles", value: exportFlow },
+      { name: "import profiles", value: importFlow },
+      { name: "quit", value: null },
+    ]);
+    if (!pick) return;
+    try {
+      await pick();
+    } catch (e) {
+      ui.say(`something went wrong: ${(e as Error).message}`, "err");
+      await ui.pause();
+    }
+  }
+}
