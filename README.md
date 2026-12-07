@@ -1,6 +1,7 @@
-<img src="assets/keysmith.svg" width="120" alt="">
-
-# keysmith
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/keysmith-lockup-dark.svg">
+  <img src="assets/keysmith-lockup.svg" alt="keysmith" width="460">
+</picture>
 
 programs yubikey otp slots so a touch types a login for you. runs on windows, macOS and linux.
 
@@ -13,12 +14,13 @@ passwords can have placeholders like `Word{vlan}Word!`. keysmith asks for `vlan`
 grab the binary for your machine from the releases page and run it from a terminal:
 
 ```
+chmod +x keysmith-darwin-arm64
 ./keysmith-darwin-arm64
 ```
 
 on windows, double-click `keysmith-windows-x64.exe` or run it from windows terminal.
 
-keysmith needs ykman (the yubikey manager cli). if it's missing, keysmith offers to install it with winget on windows, homebrew on macOS or pipx on linux, and prints the manual steps when none of those are around.
+keysmith needs ykman 5.x (the yubikey manager cli). if it's missing, keysmith offers to install it with winget on windows, homebrew on macOS or pipx on linux, and prints the manual steps when none of those are around. ykman 6 changed how it reads passwords, so keysmith stops with a message if it finds 6.x.
 
 ## what it does
 
@@ -52,7 +54,9 @@ export writes the profiles you pick, passwords included, into one file encrypted
 
 ## first run notes
 
-- macOS: the binary isn't signed yet, so gatekeeper blocks it the first time. right-click it in finder and pick open, or run `xattr -d com.apple.quarantine keysmith-darwin-arm64`
+- macOS and linux: the download isn't executable yet. run `chmod +x keysmith-<name>` first, using the downloaded file's name.
+- windows: the exe isn't signed yet, so smartscreen may block it the first time. click "more info", then "run anyway".
+- macOS: gatekeeper blocks the download because it isn't notarized. on macOS 15 and later, right-clicking and picking open no longer works. try opening it once, then go to system settings, privacy & security, and click "open anyway". you can also run `xattr -d com.apple.quarantine keysmith-darwin-arm64`.
 - linux: if keysmith can't see a plugged in key, your user doesn't have access to it yet. the udev rules that ship with your distro's yubikey-manager package fix that
 
 ## building
