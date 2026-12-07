@@ -3,10 +3,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { buildJob, clearJob, overwriteText, writeJob, type Job, type WriteFailure } from "./job";
 import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./share";
-import { deletePattern, loadProfiles, readPattern, removeSkippedProfiles, savePattern, saveProfiles, type Profile } from "./store";
+import { checkKeychain, deletePattern, loadProfiles, readPattern, removeSkippedProfiles, savePattern, saveProfiles, settingsFile, type Profile } from "./store";
 import { checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
-import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
+import { readUpdateCache } from "./update";
+import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, parseYkmanMajor, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
 
 const PRESS_CHOICES = [
   { name: "password", value: "password" as PressMode },
@@ -39,8 +40,7 @@ function cleanPath(input: string): string {
   return p;
 }
 
-function today(): string {
-  const d = new Date();
+function dateLabel(d = new Date()): string {
   const two = (n: number) => String(n).padStart(2, "0");
   return `${two(d.getMonth() + 1)}-${two(d.getDate())}-${d.getFullYear()}`;
 }
@@ -470,6 +470,8 @@ export async function wipe() {
   await ui.pause();
 }
 
+const OTP_LABELS = { enabled: "on", disabled: "off", unsupported: "not available", unknown: "unknown" };
+
 export async function checkKeys() {
   ui.screen("check keys");
   ui.say(`${await version()} at ${ykman()}`, "dim");
@@ -479,17 +481,67 @@ export async function checkKeys() {
     if (denied) ui.say(deniedKeys(denied), "warn");
     const missing = total - keys.length - denied;
     if (missing > 0) ui.say(`${missing} key(s) don't report a serial number.`, "warn");
-    const otpLabels = { enabled: "on", disabled: "off", unsupported: "not available", unknown: "unknown" };
     for (const key of keys) {
       const otp = await otpStatus(key.serial);
       const [a, b] = await slotStatus(key.serial);
       ui.say(keyLabel(key));
-      ui.say(`  otp over usb: ${otpLabels[otp]}`, "dim");
+      ui.say(`  otp over usb: ${OTP_LABELS[otp]}`, "dim");
       ui.say(`  short press (slot 1): ${a}`, "dim");
       ui.say(`  long press (slot 2): ${b}`, "dim");
     }
   } catch (e) {
     ui.say((e as Error).message, "err");
+  }
+  await ui.pause();
+}
+
+async function doctor() {
+  ui.screen("doctor");
+  try {
+    const path = ykman();
+    const found = await ui.busy("checking ykman", version);
+    if (parseYkmanMajor(found) === 5) ui.say(`ykman: ${found} at ${path}`, "ok");
+    else ui.say(`ykman: need 5.x, found ${found} at ${path}`, "err");
+  } catch (e) {
+    ui.say(`ykman: ${(e as Error).message}`, "err");
+  }
+  try {
+    await ui.busy("checking the keychain", checkKeychain);
+    ui.say("keychain: write, read and delete work", "ok");
+  } catch (e) {
+    const hint = process.platform === "linux" ? " linux needs a secret service like gnome keyring." : "";
+    ui.say(`keychain: ${(e as Error).message}${hint}`, "err");
+  }
+  try {
+    const { profiles, skipped } = loadProfiles();
+    const state = existsSync(settingsFile()) ? "readable" : "no file yet";
+    ui.say(`settings: ${state} (${profiles.length} profile${profiles.length === 1 ? "" : "s"}, ${skipped.length} skipped)`, skipped.length ? "warn" : "ok");
+  } catch (e) {
+    ui.say(`settings: ${(e as Error).message}`, "err");
+  }
+  if (process.env.KEYSMITH_NO_UPDATE_CHECK) {
+    ui.say("update check: turned off", "warn");
+  } else {
+    const cache = await readUpdateCache();
+    if (!cache) ui.say("update check: no cached check", "warn");
+    else {
+      const checked = new Date(cache.checkedAt);
+      const result = cache.latest ? `latest release ${cache.latest}` : "no release recorded";
+      ui.say(`update check: last checked ${dateLabel(checked)} ${checked.toTimeString().slice(0, 5)} (local), ${result}`, cache.latest ? "ok" : "warn");
+    }
+  }
+  try {
+    const { keys, total, denied } = await ui.busy("looking for keys", listKeys);
+    ui.say(`keys plugged in: ${total}`, total && keys.length === total ? "ok" : "warn");
+    if (denied) ui.say(deniedKeys(denied), "warn");
+    const missing = total - keys.length - denied;
+    if (missing) ui.say(`${missing} key(s) don't report a serial number.`, "warn");
+    for (const key of keys) {
+      const otp = await ui.busy(`checking otp on ${keyLabel(key)}`, () => otpStatus(key.serial));
+      ui.say(`${keyLabel(key)}, otp over usb: ${OTP_LABELS[otp]}`, otp === "enabled" ? "ok" : "warn");
+    }
+  } catch (e) {
+    ui.say(`keys plugged in: ${(e as Error).message}`, "err");
   }
   await ui.pause();
 }
@@ -677,7 +729,7 @@ export async function exportFlow() {
     ui.say("nothing picked.", "warn");
     return ui.pause();
   }
-  const path = await ui.text("save to", join(homedir(), `keysmith-${today()}.keysmith`));
+  const path = await ui.text("save to", join(homedir(), `keysmith-${dateLabel()}.keysmith`));
   if (!path) return;
   const target = cleanPath(path);
   if (existsSync(target) && !(await ui.confirm(`${target} already exists. overwrite it?`))) return;
@@ -748,11 +800,18 @@ export async function mainMenu(): Promise<void> {
     const { profiles, skipped } = settings;
     ui.screen(`profiles: ${profiles.length}`);
     if (skipped.length) ui.say(`skipped ${skipped.length} invalid profile entr${skipped.length === 1 ? "y" : "ies"}. see profiles.`, "warn");
+    const firstRun = !profiles.length && !skipped.length;
+    if (firstRun) ui.say("no profiles yet. import a file from a teammate, or make your own.");
     const pick = await ui.choose("what do you want to do", [
+      ...(firstRun ? [
+        { name: "import a shared file", value: importFlow },
+        { name: "add a profile", value: addProfile },
+      ] : []),
       { name: "program a key", value: programOne },
       { name: "program multiple keys", value: programMany },
       { name: "profiles", value: manageProfiles },
       { name: "check keys", value: checkKeys },
+      { name: "doctor", value: doctor },
       { name: "wipe", value: wipe },
       { name: "export profiles", value: exportFlow },
       { name: "import profiles", value: importFlow },

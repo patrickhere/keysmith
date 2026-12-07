@@ -13,6 +13,13 @@ function parseVersion(text: string): Version | null {
   return match?.[0] === text ? { text, core: match.slice(1, 4).map(Number), pre: match[4]?.split(".") ?? [] } : null;
 }
 
+export async function readUpdateCache(): Promise<Cache | null> {
+  const cache: Cache | null = await readFile(join(settingsDir(), "update-check.json"), "utf8").then(JSON.parse).catch(() => null);
+  if (!cache || !Number.isFinite(cache.checkedAt) || !Number.isFinite(new Date(cache.checkedAt).getTime())) return null;
+  if (cache.latest !== null && (typeof cache.latest !== "string" || !parseVersion(cache.latest))) return null;
+  return cache;
+}
+
 function compare(a: Version, b: Version): number {
   for (let i = 0; i < 3; i++) {
     if (a.core[i] !== b.core[i]) return a.core[i]! - b.core[i]!;
@@ -58,9 +65,9 @@ export async function checkForUpdate(version: string, request: Fetch = fetch, no
     const dir = settingsDir();
     const file = join(dir, "update-check.json");
     const checkedAt = now();
-    const cache: Cache | null = await readFile(file, "utf8").then(JSON.parse).catch(() => null);
-    let latest = typeof cache?.latest === "string" ? parseVersion(cache.latest) : null;
-    if (!cache || !Number.isFinite(cache.checkedAt) || checkedAt - cache.checkedAt >= DAY || (cache.latest !== null && !latest)) {
+    const cache = await readUpdateCache();
+    let latest = cache?.latest ? parseVersion(cache.latest) : null;
+    if (!cache || checkedAt - cache.checkedAt >= DAY) {
       latest = await fetchLatest(running, request).catch(() => null);
       await mkdir(dir, { recursive: true });
       const temp = `${file}.${crypto.randomUUID()}.tmp`;

@@ -1,5 +1,5 @@
-import { afterAll, expect, mock, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { testRender } from "@opentui/solid";
@@ -16,12 +16,15 @@ process.env.KEYSMITH_HOME = join(dir, "home");
 
 // the test box has no keyring daemon, so the keychain is swapped for a map
 const keychain = new Map<string, string>();
-mock.module("../src/store", () => ({
-  ...realStore,
-  savePattern: async (id: string, v: string) => void keychain.set(id, v),
-  readPattern: async (id: string) => keychain.get(id)!,
-  deletePattern: async (id: string) => void keychain.delete(id),
-}));
+const secrets = Bun.secrets;
+const account = ({ service, name }: { service: string; name: string }) => service === "keysmith" ? name : `${service}:${name}`;
+Object.assign(Bun, {
+  secrets: {
+    set: async (entry: Parameters<typeof secrets.set>[0]) => void keychain.set(account(entry), entry.value),
+    get: async (entry: Parameters<typeof secrets.get>[0]) => keychain.get(account(entry)) ?? null,
+    delete: async (entry: Parameters<typeof secrets.delete>[0]) => keychain.delete(account(entry)),
+  } satisfies typeof secrets,
+});
 
 const { App, ui: appUi } = await import("../src/ui");
 const { mainMenu, programMany, programOne } = await import("../src/flows");
@@ -29,7 +32,10 @@ const { useYkman } = await import("../src/ykman");
 useYkman(wrapper);
 
 const ui = await testRender(() => <App />, { width: 120, height: 40 });
-afterAll(() => ui.renderer.destroy());
+afterAll(() => {
+  ui.renderer.destroy();
+  Object.assign(Bun, { secrets });
+});
 
 async function frame(): Promise<string> {
   await Bun.sleep(80);
@@ -60,12 +66,17 @@ async function down(n: number) {
   await frame();
 }
 
-test("add a profile, then program and test both presses", async () => {
-  void mainMenu();
-  await until("what do you want to do");
-  await down(2);
+test("first run offers import and add, then a new profile can program and test both presses", async () => {
+  mkdirSync(join(dir, "home"), { recursive: true });
+  const flow = mainMenu();
+  const welcome = await until("no profiles yet. import a file from a teammate, or make your own.");
+  expect(welcome.indexOf("import a shared file")).toBeLessThan(welcome.indexOf("add a profile"));
+  expect(welcome.indexOf("add a profile")).toBeLessThan(welcome.indexOf("program a key"));
   await enter();
+  await until("path to the .keysmith file");
+  ui.mockInput.pressEscape();
   await until("add a profile");
+  await down(1);
   await enter();
 
   await until("profile name");
@@ -92,10 +103,8 @@ test("add a profile, then program and test both presses", async () => {
   await enter();
   expect(await until("saved client a.")).toContain("saved client a.");
   await enter();
-  await until("edit a profile");
-  ui.mockInput.pressEscape();
 
-  await until("what do you want to do");
+  expect(await until("what do you want to do")).not.toContain("import a shared file");
   await enter();
   await until("found YubiKey 5 NFC (5.4.3), serial 111");
   await until("which profile");
@@ -141,6 +150,7 @@ test("add a profile, then program and test both presses", async () => {
   await enter();
   await until("what do you want to do");
   ui.mockInput.pressEscape();
+  await flow;
 }, 30000);
 
 test.each([
@@ -383,4 +393,47 @@ test("the profiles screen can remove skipped entries from settings", async () =>
   expect(await until("what do you want to do")).not.toContain("invalid profile");
   ui.mockInput.pressEscape();
   await flow;
+});
+
+test("doctor shows ykman, keychain, settings, cached updates and connected keys", async () => {
+  const cache = join(dir, "home", "update-check.json");
+  const checkedAt = new Date(2026, 11, 7, 14, 30).getTime();
+  const cached = JSON.stringify({ checkedAt, latest: "0.2.0" });
+  const disabled = process.env.KEYSMITH_NO_UPDATE_CHECK;
+  delete process.env.KEYSMITH_NO_UPDATE_CHECK;
+  realStore.saveProfiles([{ id: "doctor-test", name: "doctor test", username: "", short: "password", long: "none", enter: false }]);
+  writeFileSync(cache, cached);
+  const settings = readFileSync(join(dir, "home", "settings.json"), "utf8");
+  const previousEntries = [...keychain];
+  try {
+    const flow = mainMenu();
+    await until("what do you want to do");
+    await down(4);
+    await enter();
+    const report = await until("back              ");
+    expect(report).toContain(`ykman: YubiKey Manager (ykman) version: 5.9.2 at ${wrapper}`);
+    expect(report).toContain("keychain: write, read and delete work");
+    expect(report).toContain("settings: readable (1 profile, 0 skipped)");
+    expect(report).toContain("update check: last checked 12-07-2026 14:30 (local), latest release 0.2.0");
+    expect(report).toContain("keys plugged in: 1");
+    expect(report).toContain("YubiKey 5 NFC (5.4.3), serial 111, otp over usb: on");
+    expect([...keychain]).toEqual(previousEntries);
+    expect(readFileSync(cache, "utf8")).toBe(cached);
+    expect(readFileSync(join(dir, "home", "settings.json"), "utf8")).toBe(settings);
+
+    process.env.KEYSMITH_NO_UPDATE_CHECK = "1";
+    await enter();
+    await until("what do you want to do");
+    await down(4);
+    await enter();
+    await until("update check: turned off");
+    await until("back              ");
+    await enter();
+    await until("what do you want to do");
+    ui.mockInput.pressEscape();
+    await flow;
+  } finally {
+    if (disabled === undefined) delete process.env.KEYSMITH_NO_UPDATE_CHECK;
+    else process.env.KEYSMITH_NO_UPDATE_CHECK = disabled;
+  }
 });

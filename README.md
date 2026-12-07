@@ -43,6 +43,7 @@ keysmith checks github at most once a day and shows a note if there's a newer re
 - check which slots are in use, and wipe both slots when a job is done
 - turn otp back on when a key has it switched off, which some companies do so keys don't type codes by accident
 - export profiles to an encrypted `.keysmith` file and import them on a teammate's machine
+- use doctor to check ykman, the keychain, settings, the last update check and plugged in keys
 
 ## where things live
 

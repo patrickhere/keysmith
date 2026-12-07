@@ -21,7 +21,7 @@ export function settingsDir(): string {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "keysmith");
 }
 
-function settingsFile(): string {
+export function settingsFile(): string {
   return join(settingsDir(), "settings.json");
 }
 
@@ -129,4 +129,16 @@ export async function readPattern(id: string): Promise<string> {
 
 export async function deletePattern(id: string) {
   await Bun.secrets.delete({ service: SERVICE, name: id });
+}
+
+export async function checkKeychain() {
+  const entry = { service: "keysmith-doctor", name: crypto.randomUUID() };
+  const value = crypto.randomUUID();
+  await Bun.secrets.set({ ...entry, value, persist: "local" });
+  try {
+    if ((await Bun.secrets.get(entry)) !== value) throw new Error("saved value didn't match.");
+  } finally {
+    await Bun.secrets.delete(entry);
+  }
+  if ((await Bun.secrets.get(entry)) !== null) throw new Error("deleted entry is still readable.");
 }
