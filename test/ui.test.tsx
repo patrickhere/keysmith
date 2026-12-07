@@ -75,6 +75,10 @@ test("add a profile, then program a key with it", async () => {
   const masked = await frame();
   expect(masked).toContain("***********");
   expect(masked).not.toContain("Gate{vlan}");
+  ui.mockInput.pressTab();
+  expect(await frame()).toContain("Gate{vlan}#");
+  ui.mockInput.pressTab();
+  expect(await frame()).not.toContain("Gate{vlan}");
   await enter();
   await until("type it again");
   await type("Gate{vlan}#");

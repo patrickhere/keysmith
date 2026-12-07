@@ -25,6 +25,8 @@ const [title, setTitle] = createSignal("");
 const [notice, setNotice] = createSignal("");
 const [lines, setLines] = createSignal<{ text: string; tone: Tone }[]>([]);
 const [prompt, setPrompt] = createSignal<Prompt | null>(null);
+// shared so "type it again" keeps whatever the first prompt was switched to
+const [reveal, setReveal] = createSignal(false);
 
 function ask<T>(make: (resolve: (v: T) => void) => Prompt): Promise<T> {
   return new Promise((resolve) => {
@@ -41,6 +43,7 @@ export const ui = {
   screen(name: string) {
     setTitle(name);
     setLines([]);
+    setReveal(false);
   },
   notice(text: string) {
     setNotice(text);
@@ -98,7 +101,9 @@ function SecretPrompt(props: { p: Extract<Prompt, { kind: "secret" }> }) {
   useKeyboard((key) => {
     if (key.ctrl || key.meta || key.name === "escape") return;
     key.preventDefault();
-    if (key.name === "return" || key.name === "kpenter" || key.name === "linefeed") {
+    if (key.name === "tab") {
+      setReveal((r) => !r);
+    } else if (key.name === "return" || key.name === "kpenter" || key.name === "linefeed") {
       const value = secret();
       setSecret("");
       props.p.resolve(value);
@@ -111,7 +116,8 @@ function SecretPrompt(props: { p: Extract<Prompt, { kind: "secret" }> }) {
   return (
     <box flexDirection="column">
       <text fg={ACCENT}>{props.p.label}</text>
-      <text>{"*".repeat(secret().length) || " "}</text>
+      <text>{(reveal() ? secret() : "*".repeat(secret().length)) || " "}</text>
+      <text fg={TONES.dim}>{reveal() ? "tab hides it" : "tab shows what you type"}</text>
     </box>
   );
 }
