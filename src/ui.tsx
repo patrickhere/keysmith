@@ -1,6 +1,5 @@
 import { useKeyboard, usePaste, useTerminalDimensions } from "@opentui/solid";
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
-import { banner } from "./banner";
 
 export type Tone = "info" | "ok" | "warn" | "err" | "dim";
 export type Choice<T> = { name: string; value: T; description?: string };
@@ -14,7 +13,6 @@ type Prompt =
   | { kind: "busy"; label: string };
 
 const ACCENT = "#c9a227";
-const BANNER_COLORS = { ink: "#ece6d6", shade: ACCENT, gap: undefined };
 const TONES: Record<Tone, string> = {
   info: "#d4d4d4",
   ok: "#8fbf6a",
@@ -188,15 +186,7 @@ export function App() {
   });
   return (
     <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} width="100%" height="100%">
-      <box flexDirection="column" flexShrink={0}>
-        <For each={banner(dims().width >= 80 ? 2 : 1)}>
-          {(row) => (
-            <box flexDirection="row">
-              <For each={row}>{(run) => <text fg={BANNER_COLORS[run.tone]}>{run.text}</text>}</For>
-            </box>
-          )}
-        </For>
-      </box>
+      <ascii_font text="keysmith" font={dims().width >= 70 ? "block" : "tiny"} color={ACCENT} flexShrink={0} />
       <text fg={TONES.dim} flexShrink={0}>{title()}</text>
       <Show when={notice()}>
         <text fg={ACCENT} flexShrink={0}>{notice()}</text>
