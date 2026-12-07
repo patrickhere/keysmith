@@ -1,12 +1,12 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { buildJob, clearJob, overwriteText, writeJob, type Job } from "./job";
+import { buildJob, clearJob, overwriteText, writeJob, type Job, type WriteFailure } from "./job";
 import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./share";
 import { deletePattern, loadProfiles, readPattern, savePattern, saveProfiles, type Profile } from "./store";
 import { checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
-import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, slotStatus, version, writeStatic, ykman, type Key } from "./ykman";
+import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
 
 const PRESS_CHOICES = [
   { name: "password", value: "password" as PressMode },
@@ -197,18 +197,82 @@ async function prepareOtp(keys: Key[]): Promise<Map<string, string>> {
   return blocked;
 }
 
-async function writeKey(job: Job, key: Key, blocked?: Map<string, string>): Promise<string | null> {
-  const problem = (blocked ?? await prepareOtp([key])).get(key.serial);
-  if (problem) return problem;
+function hasTargetState(job: Job, states: [SlotState, SlotState], state: SlotState) {
+  return states.some((s, i) => s === state && job.slots[i] !== null);
+}
+
+function warnOverwrite(label: string) {
+  ui.say(`${label} already has something on it. a yubikey can't show what, so this can't be undone.`, "warn");
+}
+
+async function readSlots(job: Job, key: Key) {
   const label = keyLabel(key);
+  const states = await ui.busy(`reading slots on ${label}`, () => slotStatus(key.serial));
+  if (hasTargetState(job, states, "programmed")) warnOverwrite(label);
+  return states;
+}
+
+async function writeKey(job: Job, key: Key, states: [SlotState, SlotState], blocked?: Map<string, string>): Promise<WriteFailure | null> {
+  const problem = (blocked ?? await prepareOtp([key])).get(key.serial);
+  if (problem) return { message: problem, recover: problem === YKMAN_TIMEOUT };
+  const label = keyLabel(key);
+  const confirmNewState = async () => {
+    if (!hasTargetState(job, states, "unknown")) return true;
+    const current = await ui.busy(`reading slots on ${label}`, () => slotStatus(key.serial));
+    const newlyProgrammed = current.some((s, i) => s === "programmed" && states[i] === "unknown" && job.slots[i] !== null);
+    states = current;
+    if (!newlyProgrammed) return true;
+    warnOverwrite(label);
+    return ui.confirm(`overwrite ${overwriteText(job, current)} on ${label}?`);
+  };
+  if (!(await confirmNewState())) return { message: "cancelled, nothing was written.", recover: false };
   return writeJob(job, key.serial, async (serial, slot, value, enter) => {
     const write = () => ui.busy(`writing ${label}`, () => writeStatic(serial, slot, value, enter));
     const err = await write();
     if (!err?.endsWith(OTP_CONNECTION_ERROR)) return err;
     if (await ui.busy(`checking otp on ${label}`, () => otpStatus(serial)) === "unsupported") return OTP_UNSUPPORTED;
     if (!(await confirmOtp([key]))) return "otp is still off.";
-    return (await restoreOtp(key)) ?? await write();
+    const problem = await restoreOtp(key);
+    if (problem) return problem;
+    if (!(await confirmNewState())) return "overwrite cancelled.";
+    return write();
   });
+}
+
+async function writeWithRecovery(job: Job, key: Key, states: [SlotState, SlotState]): Promise<string | null> {
+  const label = keyLabel(key);
+  let needsRecovery = false;
+  while (true) {
+    const failure = await writeKey(job, key, states);
+    if (!failure) return null;
+    ui.say(`${label}: ${failure.message}`, "err");
+    needsRecovery ||= failure.recover;
+    if (!needsRecovery) return failure.message;
+    const action = await ui.choose(`what now for ${label}?`, [
+      { name: "try again", value: "retry" },
+      { name: "wipe both slots", value: "wipe" },
+      { name: "leave it", value: "leave" },
+    ]);
+    if (action === "retry") {
+      states = await ui.busy(`reading slots on ${label}`, () => slotStatus(key.serial));
+      continue;
+    }
+    if (action === "wipe") {
+      const problems: string[] = [];
+      for (const slot of [1, 2] as const) {
+        const err = await ui.busy(`wiping ${label} slot ${slot}`, () => deleteSlot(key.serial, slot));
+        if (err && (await slotStatus(key.serial))[slot - 1] !== "empty") problems.push(`slot ${slot}: ${err}`);
+      }
+      if (problems.length) {
+        const message = `couldn't wipe both slots: ${problems.join("; ")}`;
+        ui.say(`${label}: ${message}`, "err");
+        return message;
+      }
+      ui.say(`${label} wiped`, "ok");
+      return "both slots wiped.";
+    }
+    return failure.message;
+  }
 }
 
 function mismatchHint(text: string, expected: string, other: string | null): string {
@@ -256,13 +320,13 @@ export async function programOne() {
   if (!job) return ui.pause();
   try {
     summary(job);
-    if (!(await ui.confirm(`overwrite ${overwriteText(job)} on ${label}?`))) {
+    const states = await readSlots(job, key);
+    if (!(await ui.confirm(`overwrite ${overwriteText(job, states)} on ${label}?`))) {
       ui.say("cancelled, nothing was written.", "warn");
       return ui.pause();
     }
-    const err = await writeKey(job, key);
-    if (err) ui.say(err, "err");
-    else {
+    const err = await writeWithRecovery(job, key, states);
+    if (!err) {
       ui.say(`${label} is done.`, "ok");
       await testKey(job);
     }
@@ -288,18 +352,27 @@ export async function programMany() {
     if (mode === "all") {
       const keys = await retry(allKeys);
       if (!keys) return;
-      ui.say(`keys: ${keys.map(keyLabel).join("; ")}`);
-      if (!(await ui.confirm(`overwrite ${overwriteText(job)} on all ${keys.length} keys?`))) {
+      const targets = [];
+      for (const key of keys) {
+        const states = await readSlots(job, key);
+        const presses = overwriteText(job, states);
+        targets.push({ key, states, presses });
+        ui.say(`${keyLabel(key)}: ${presses}`);
+      }
+      const first = targets[0]!.presses;
+      const presses = targets.every((t) => t.presses === first) ? first : `${overwriteText(job)} as listed above`;
+      const label = keys.length === 1 ? keyLabel(keys[0]!) : `all ${keys.length} keys`;
+      if (!(await ui.confirm(`overwrite ${presses} on ${label}?`))) {
         ui.say("cancelled, nothing was written.", "warn");
         return ui.pause();
       }
       const blocked = await prepareOtp(keys);
-      for (const key of keys) {
+      for (const { key, states } of targets) {
         const label = keyLabel(key);
-        const err = await writeKey(job, key, blocked);
-        if (err) {
-          failed.set(key.serial, { label, err });
-          ui.say(`${label}: ${err}`, "err");
+        const failure = await writeKey(job, key, states, blocked);
+        if (failure) {
+          failed.set(key.serial, { label, err: failure.message });
+          ui.say(`${label}: ${failure.message}`, "err");
         } else {
           done.set(key.serial, label);
           ui.say(`${label} done`, "ok");
@@ -307,7 +380,7 @@ export async function programMany() {
       }
     } else {
       stickyOtp = true;
-      ui.say(`every key you plug in gets ${overwriteText(job)} overwritten without asking again.`, "warn");
+      ui.say(`keysmith checks ${overwriteText(job)} on each key before writing.`);
       while (await ui.confirm("plug in the next key", true)) {
         const key = await singleKey();
         if (!key) continue;
@@ -316,10 +389,15 @@ export async function programMany() {
           ui.say(`${label} is already done. swap in the next one.`, "warn");
           continue;
         }
-        const err = await writeKey(job, key);
+        const states = await readSlots(job, key);
+        if (hasTargetState(job, states, "programmed")) {
+          if (!(await ui.confirm(`${label} already has something on it. overwrite it?`))) continue;
+        } else if (hasTargetState(job, states, "unknown")) {
+          if (!(await ui.confirm(`overwrite ${overwriteText(job, states)} on ${label}?`))) continue;
+        }
+        const err = await writeWithRecovery(job, key, states);
         if (err) {
           failed.set(key.serial, { label, err });
-          ui.say(`${label}: ${err}`, "err");
         } else {
           done.set(key.serial, label);
           failed.delete(key.serial);
@@ -331,6 +409,9 @@ export async function programMany() {
     const programmed = done.size ? ` (${[...done.values()].join("; ")})` : "";
     const reminder = mode === "all" && done.size ? ". test the keys on the real sign-in screen." : "";
     ui.say(`programmed: ${done.size}${programmed}${reminder}`, done.size ? "ok" : "info");
+    if (mode === "all" && failed.size) {
+      ui.say(`${failed.size} failed ${failed.size === 1 ? "key needs" : "keys need"} redoing before handover.`, "warn");
+    }
     for (const { label, err } of failed.values()) ui.say(`failed ${label}: ${err}`, "err");
   } finally {
     stickyOtp = false;

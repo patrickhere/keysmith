@@ -1,6 +1,6 @@
 import type { Profile } from "./store";
 import { fill, MAX_SLOT_CHARS, slotText } from "./text";
-import { writeStatic } from "./ykman";
+import { writeStatic, YKMAN_TIMEOUT, type SlotState } from "./ykman";
 
 export type Job = {
   profile: Profile;
@@ -22,14 +22,17 @@ export function buildJob(profile: Profile, pattern: string, values: Record<strin
   return { profile, values, slots };
 }
 
-export function overwriteText(job: Job): string {
+export function overwriteText(job: Job, states?: [SlotState, SlotState]): string {
   const parts: string[] = [];
-  if (job.slots[0] !== null) parts.push("the short press");
-  if (job.slots[1] !== null) parts.push("the long press");
+  for (const [i, text] of job.slots.entries()) {
+    if (text !== null) parts.push(`the ${i === 0 ? "short" : "long"} press${states ? ` (${states[i]})` : ""}`);
+  }
   return parts.join(" and ");
 }
 
-export async function writeJob(job: Job, serial: string, write = writeStatic): Promise<string | null> {
+export type WriteFailure = { message: string; recover: boolean };
+
+export async function writeJob(job: Job, serial: string, write = writeStatic): Promise<WriteFailure | null> {
   let wrote = false;
   for (const slot of [1, 2] as const) {
     const text = job.slots[slot - 1];
@@ -37,7 +40,10 @@ export async function writeJob(job: Job, serial: string, write = writeStatic): P
     const err = await write(serial, slot, text, job.profile.enter);
     if (err) {
       const which = slot === 1 ? "short press" : "long press";
-      return wrote ? `the short press was written but the long press failed: ${err}` : `the ${which} failed: ${err}`;
+      return {
+        message: wrote ? `the short press was written but the long press failed: ${err}` : `the ${which} failed: ${err}`,
+        recover: wrote || err === YKMAN_TIMEOUT,
+      };
     }
     wrote = true;
   }

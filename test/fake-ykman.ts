@@ -50,7 +50,9 @@ FIDO2       \tEnabled      \tEnabled`);
   console.error("ERROR: The connection type required for this command is not supported/enabled on the YubiKey.");
   process.exit(1);
 } else if (args[2] === "otp" && args[3] === "info") {
-  const state = stateFile && existsSync(stateFile) ? readFileSync(stateFile, "utf8").trim() : "programmed,empty";
+  const state = stateFile && existsSync(stateFile)
+    ? readFileSync(stateFile, "utf8").trim()
+    : process.env.FAKE_YKMAN_SLOTS ?? "programmed,empty";
   const [a, b] = state.split(",");
   console.log(`Slot 1: ${a}\nSlot 2: ${b}`);
 } else if (args.includes("static")) {

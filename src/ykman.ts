@@ -13,6 +13,7 @@ export type OtpStatus = "enabled" | "disabled" | "unsupported" | "unknown";
 type EnableOtpResult = { status: "enabled" | "locked" | "wrong-code" } | { status: "failed"; error: string };
 
 export const OTP_CONNECTION_ERROR = "The connection type required for this command is not supported/enabled on the YubiKey.";
+export const YKMAN_TIMEOUT = "ykman didn't answer within a minute. unplug the key, plug it back in and try again.";
 
 let ykmanPath: string | null = null;
 
@@ -66,7 +67,7 @@ export async function run(args: string[], stdin?: string, secrets: string[] = []
     o = o.split(s).join("****");
     e = e.split(s).join("****");
   }
-  if (proc.signalCode) return { code: 1, out: "", err: "ykman didn't answer within a minute. unplug the key, plug it back in and try again." };
+  if (proc.signalCode) return { code: 1, out: "", err: YKMAN_TIMEOUT };
   return { code, out: o.trim(), err: e.trim() };
 }
 

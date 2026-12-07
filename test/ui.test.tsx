@@ -24,11 +24,11 @@ mock.module("../src/store", () => ({
 }));
 
 const { App, ui: appUi } = await import("../src/ui");
-const { mainMenu, programOne } = await import("../src/flows");
+const { mainMenu, programMany, programOne } = await import("../src/flows");
 const { useYkman } = await import("../src/ykman");
 useYkman(wrapper);
 
-const ui = await testRender(() => <App />, { width: 100, height: 40 });
+const ui = await testRender(() => <App />, { width: 120, height: 40 });
 afterAll(() => ui.renderer.destroy());
 
 async function frame(): Promise<string> {
@@ -102,7 +102,8 @@ test("add a profile, then program and test both presses", async () => {
   await enter();
   await until("value for {vlan}");
   await type("1234");
-  await until("overwrite the short press and the long press on YubiKey 5 NFC (5.4.3), serial 111?");
+  const confirm = await until("overwrite the short press (programmed) and the long press (empty) on YubiKey 5 NFC (5.4.3), serial 111?");
+  expect(confirm).toContain("serial 111 already has something on it. a yubikey can't show what, so this can't be undone.");
   await down(1);
   await enter();
   const done = await until("YubiKey 5 NFC (5.4.3), serial 111 is done");
@@ -151,6 +152,7 @@ test.each([
   rmSync(otpFile, { force: true });
   process.env.FAKE_YKMAN_OTP = "disabled";
   process.env.FAKE_YKMAN_OTP_STATE = otpFile;
+  process.env.FAKE_YKMAN_SLOTS = "empty,empty";
   if (infoUnavailable) process.env.FAKE_YKMAN_INFO_UNAVAILABLE = "1";
   realStore.saveProfiles([{ id: "otp-test", name: "otp test", username: "", short: "password", long: "none", enter: false }]);
   keychain.set("otp-test", "Example123");
@@ -165,7 +167,7 @@ test.each([
     await enter();
     expect(await until("serial 111 is done")).not.toContain("Example123");
     const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    expect(calls.map((c) => c.args.slice(2)).filter((args) => args[0] === "otp" || args[0] === "config")).toEqual([
+    expect(calls.map((c) => c.args.slice(2)).filter((args) => (args[0] === "otp" && args[1] !== "info") || args[0] === "config")).toEqual([
       ...(infoUnavailable ? [["otp", "static", "--force", "--keyboard-layout", "US", "--no-enter", "1"]] : []),
       ["config", "usb", "--enable", "OTP", "--force"],
       ["otp", "static", "--force", "--keyboard-layout", "US", "--no-enter", "1"],
@@ -178,10 +180,107 @@ test.each([
   } finally {
     delete process.env.FAKE_YKMAN_OTP;
     delete process.env.FAKE_YKMAN_OTP_STATE;
+    delete process.env.FAKE_YKMAN_SLOTS;
     delete process.env.FAKE_YKMAN_INFO_UNAVAILABLE;
     keychain.delete("otp-test");
   }
 }, 15000);
+
+test("swap mode asks before overwriting a programmed slot and goes straight through on an empty target", async () => {
+  rmSync(log, { force: true });
+  realStore.saveProfiles([{ id: "swap-test", name: "swap test", username: "", short: "password", long: "none", enter: false }]);
+  keychain.set("swap-test", "Sample321");
+  try {
+    const flow = programMany();
+    await down(1);
+    await enter();
+    await until("which profile");
+    await enter();
+    await until("plug in the next key");
+    await enter();
+    await until("serial 111 already has something on it. overwrite it?");
+    await enter();
+    await until("plug in the next key");
+    process.env.FAKE_YKMAN_KEYS = "222";
+    process.env.FAKE_YKMAN_SLOTS = "empty,programmed";
+    await enter();
+    await until("serial 222 is done");
+    await until("test the key now?");
+    await down(1);
+    await enter();
+    await until("plug in the next key");
+    await down(1);
+    await enter();
+    await until("programmed: 1");
+    await enter();
+    await flow;
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(calls.filter((c) => c.args.includes("static")).map((c) => c.args[1])).toEqual(["222"]);
+  } finally {
+    process.env.FAKE_YKMAN_KEYS = "111";
+    delete process.env.FAKE_YKMAN_SLOTS;
+    keychain.delete("swap-test");
+  }
+}, 15000);
+
+test("one key offers recovery after a half write and can wipe both slots", async () => {
+  rmSync(log, { force: true });
+  realStore.saveProfiles([{ id: "recovery-test", name: "recovery test", username: "", short: "password", long: "password", enter: false }]);
+  keychain.set("recovery-test", "Sample321");
+  process.env.FAKE_YKMAN_FAIL_SLOT = "2";
+  try {
+    const flow = programOne();
+    await until("which profile");
+    await enter();
+    await until("overwrite the short press");
+    await down(1);
+    await enter();
+    const recovery = await until("wipe both slots");
+    expect(recovery).toContain("short press was written but the long press failed");
+    expect(recovery).toContain("try again");
+    expect(recovery).toContain("leave it");
+    await enter();
+    await until("wipe both slots");
+    await down(1);
+    await enter();
+    await until("serial 111 wiped");
+    await enter();
+    await flow;
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(calls.filter((c) => c.args.includes("static")).map((c) => c.args.at(-1))).toEqual(["1", "2", "1", "2"]);
+    expect(calls.filter((c) => c.args.includes("delete")).map((c) => c.args.at(-1))).toEqual(["1", "2"]);
+  } finally {
+    delete process.env.FAKE_YKMAN_FAIL_SLOT;
+    keychain.delete("recovery-test");
+  }
+});
+
+test("all mode shows the slots and lists failed keys that need redoing", async () => {
+  realStore.saveProfiles([{ id: "all-test", name: "all test", username: "", short: "password", long: "password", enter: false }]);
+  keychain.set("all-test", "Sample321");
+  process.env.FAKE_YKMAN_KEYS = "111,222";
+  process.env.FAKE_YKMAN_FAIL_SLOT = "2";
+  try {
+    const flow = programMany();
+    await enter();
+    await until("which profile");
+    await enter();
+    const confirm = await until("overwrite the short press (programmed) and the long press (empty) on all 2 keys?");
+    expect(confirm).toContain("serial 111 already has something on it.");
+    expect(confirm).toContain("serial 222 already has something on it.");
+    await down(1);
+    await enter();
+    const result = await until("2 failed keys need redoing before handover.");
+    expect(result).toContain("failed YubiKey 5 NFC (5.4.3), serial 111: the short press was written");
+    expect(result).toContain("failed YubiKey 5 NFC (5.4.3), serial 222: the short press was written");
+    await enter();
+    await flow;
+  } finally {
+    process.env.FAKE_YKMAN_KEYS = "111";
+    delete process.env.FAKE_YKMAN_FAIL_SLOT;
+    keychain.delete("all-test");
+  }
+});
 
 async function startKeyTest() {
   realStore.saveProfiles([{ id: "capture-test", name: "capture test", username: "", short: "password", long: "none", enter: false }]);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { buildJob, writeJob, type Job } from "../src/job";
 import { loadProfiles, saveProfiles, type Profile } from "../src/store";
 import { checkPattern, checkPresses, fill, isTypeable, placeholders, staticLength } from "../src/text";
-import { deleteSlot, enableOtp, listKeys, otpStatus, parseOtpStatus, parseYkmanMajor, slotStatus, useYkman } from "../src/ykman";
+import { deleteSlot, enableOtp, listKeys, otpStatus, parseOtpStatus, parseYkmanMajor, slotStatus, useYkman, YKMAN_TIMEOUT } from "../src/ykman";
 
 const dir = mkdtempSync(join(tmpdir(), "keysmith-test-"));
 const log = join(dir, "calls.log");
@@ -105,7 +105,18 @@ describe("jobs", () => {
   test("a failed long press says the short press was already written", async () => {
     process.env.FAKE_YKMAN_FAIL_SLOT = "2";
     const job = buildJob(profile, "abc", {}) as Job;
-    expect(await writeJob(job, "111")).toContain("short press was written but the long press failed");
+    expect(await writeJob(job, "111")).toEqual({
+      message: expect.stringContaining("short press was written but the long press failed"),
+      recover: true,
+    });
+  });
+
+  test("a timeout on the first press still needs recovery", async () => {
+    const job = buildJob(profile, "abc", {}) as Job;
+    expect(await writeJob(job, "111", async () => YKMAN_TIMEOUT)).toEqual({
+      message: `the short press failed: ${YKMAN_TIMEOUT}`,
+      recover: true,
+    });
   });
 });
 
