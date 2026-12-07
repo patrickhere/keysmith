@@ -135,6 +135,16 @@ describe("ykman", () => {
         { serial: "222", model: "YubiKey 5 NFC (5.4.3)" },
       ],
       total: 3,
+      denied: 0,
+    });
+  });
+
+  test("counts FIDO-only access denied lines separately", async () => {
+    process.env.FAKE_YKMAN_KEYS = "111,denied,noserial";
+    expect(await listKeys()).toEqual({
+      keys: [{ serial: "111", model: "YubiKey 5 NFC (5.4.3)" }],
+      total: 3,
+      denied: 1,
     });
   });
 

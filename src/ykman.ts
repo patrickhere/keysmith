@@ -6,7 +6,7 @@ export type RunResult = { code: number; out: string; err: string };
 
 export type Key = { serial: string; model: string };
 
-export type Keys = { keys: Key[]; total: number };
+export type Keys = { keys: Key[]; total: number; denied: number };
 
 export type SlotState = "programmed" | "empty" | "unknown";
 export type OtpStatus = "enabled" | "disabled" | "unsupported" | "unknown";
@@ -93,11 +93,16 @@ export async function listKeys(timeout?: number): Promise<Keys> {
   if (r.code !== 0) throw new Error(`couldn't list keys: ${errorOf(r)}`);
   const lines = r.out.split(/\r?\n/).filter((l) => l.trim());
   const keys: Key[] = [];
+  let denied = 0;
   for (const line of lines) {
+    if (line.trimEnd().endsWith("<access denied>")) {
+      denied++;
+      continue;
+    }
     const m = line.match(/^(.*?)\s*Serial:\s*([0-9]+)\s*$/);
     if (m) keys.push({ serial: m[2]!, model: m[1]!.replace(/\s*\[[^\]]*\]\s*$/, "").trim() });
   }
-  return { keys, total: lines.length };
+  return { keys, total: lines.length, denied };
 }
 
 export function parseOtpStatus(output: string): OtpStatus {

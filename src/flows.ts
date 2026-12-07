@@ -49,12 +49,20 @@ function keyLabel(key: Key): string {
   return `${key.model}, serial ${key.serial}`;
 }
 
+function deniedKeys(count: number): string {
+  return `${count} ${count === 1 ? "key only shows its" : "keys only show their"} FIDO side, so keysmith can't reach otp on ${count === 1 ? "it" : "them"}. on windows, run keysmith as administrator once, or turn otp back on with ykman on another machine.`;
+}
+
 async function singleKey(): Promise<Key | null> {
   let found;
   try {
     found = await ui.busy("looking for keys", listKeys);
   } catch (e) {
     ui.say((e as Error).message, "err");
+    return null;
+  }
+  if (found.denied) {
+    ui.say(deniedKeys(found.denied), "err");
     return null;
   }
   if (found.total === 0) {
@@ -92,6 +100,10 @@ async function allKeys(): Promise<Key[] | null> {
     found = await ui.busy("looking for keys", listKeys);
   } catch (e) {
     ui.say((e as Error).message, "err");
+    return null;
+  }
+  if (found.denied) {
+    ui.say(deniedKeys(found.denied), "err");
     return null;
   }
   if (found.total === 0) {
@@ -462,9 +474,10 @@ export async function checkKeys() {
   ui.screen("check keys");
   ui.say(`${await version()} at ${ykman()}`, "dim");
   try {
-    const { keys, total } = await ui.busy("looking for keys", listKeys);
+    const { keys, total, denied } = await ui.busy("looking for keys", listKeys);
     if (total === 0) ui.say("no keys found.", "err");
-    const missing = total - keys.length;
+    if (denied) ui.say(deniedKeys(denied), "warn");
+    const missing = total - keys.length - denied;
     if (missing > 0) ui.say(`${missing} key(s) don't report a serial number.`, "warn");
     const otpLabels = { enabled: "on", disabled: "off", unsupported: "not available", unknown: "unknown" };
     for (const key of keys) {

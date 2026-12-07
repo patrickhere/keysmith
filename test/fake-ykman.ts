@@ -17,7 +17,11 @@ const usb = enabled || !otpMode ? "Enabled" : otpMode === "unsupported" ? "Not a
 if (args[0] === "--version") {
   console.log(process.env.FAKE_YKMAN_VERSION ?? "YubiKey Manager (ykman) version: 5.9.2");
 } else if (args[0] === "list") {
-  for (const k of keys) console.log(k === "noserial" ? "YubiKey 4 [OTP]" : `YubiKey 5 NFC (5.4.3) [OTP+FIDO+CCID] Serial: ${k}`);
+  for (const k of keys) {
+    if (k === "noserial") console.log("YubiKey 4 [OTP]");
+    else if (k === "denied") console.log("YubiKey 5 NFC [FIDO] <access denied>");
+    else console.log(`YubiKey 5 NFC (5.4.3) [OTP+FIDO+CCID] Serial: ${k}`);
+  }
 } else if (args[2] === "info") {
   if (process.env.FAKE_YKMAN_INFO_UNAVAILABLE) process.exit(1);
   console.log(`Device type: ${otpMode === "unsupported" ? "Security Key NFC" : "YubiKey 5 NFC"}
