@@ -156,7 +156,7 @@ export function App() {
       </box>
       <text fg={TONES.dim} flexShrink={0}>{title()}</text>
       <Show when={notice()}>
-        <text fg={ACCENT} flexShrink={0} wrapMode="none">{notice()}</text>
+        <text fg={ACCENT} flexShrink={0}>{notice()}</text>
       </Show>
       <scrollbox flexGrow={1} stickyScroll stickyStart="bottom" marginTop={1}>
         <For each={lines()}>{(l) => <text fg={TONES[l.tone]}>{l.text}</text>}</For>

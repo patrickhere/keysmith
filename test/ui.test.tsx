@@ -1,5 +1,5 @@
 import { afterAll, expect, mock, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { testRender } from "@opentui/solid";
@@ -24,7 +24,7 @@ mock.module("../src/store", () => ({
 }));
 
 const { App, ui: appUi } = await import("../src/ui");
-const { mainMenu } = await import("../src/flows");
+const { mainMenu, programOne } = await import("../src/flows");
 const { useYkman } = await import("../src/ykman");
 useYkman(wrapper);
 
@@ -112,7 +112,48 @@ test("add a profile, then program a key with it", async () => {
   expect(writes.map((c) => c.stdin)).toEqual(["Gate1234#\n", "admin\tGate1234#\n"]);
   expect(keychain.size).toBe(1);
   expect(readFileSync(join(dir, "home", "settings.json"), "utf8")).not.toContain("Gate");
+  await enter();
+  await until("what do you want to do");
+  ui.mockInput.pressEscape();
 }, 30000);
+
+test.each([
+  { label: "before writing", infoUnavailable: false },
+  { label: "after a connection-type error", infoUnavailable: true },
+])("turns otp back on $label and programs the key", async ({ infoUnavailable }) => {
+  const otpFile = join(dir, "otp");
+  rmSync(log, { force: true });
+  rmSync(otpFile, { force: true });
+  process.env.FAKE_YKMAN_OTP = "disabled";
+  process.env.FAKE_YKMAN_OTP_STATE = otpFile;
+  if (infoUnavailable) process.env.FAKE_YKMAN_INFO_UNAVAILABLE = "1";
+  realStore.saveProfiles([{ id: "otp-test", name: "otp test", username: "", short: "password", long: "none", enter: false }]);
+  keychain.set("otp-test", "Example123");
+  try {
+    const flow = programOne();
+    await until("which profile");
+    await enter();
+    await until("overwrite the short press");
+    await down(1);
+    await enter();
+    expect(await until("turn otp back on?")).toContain("otp is turned off on YubiKey 5 NFC (5.4.3), serial 111.");
+    await enter();
+    expect(await until("serial 111 is done")).not.toContain("Example123");
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(calls.map((c) => c.args.slice(2)).filter((args) => args[0] === "otp" || args[0] === "config")).toEqual([
+      ...(infoUnavailable ? [["otp", "static", "--force", "--keyboard-layout", "US", "--no-enter", "1"]] : []),
+      ["config", "usb", "--enable", "OTP", "--force"],
+      ["otp", "static", "--force", "--keyboard-layout", "US", "--no-enter", "1"],
+    ]);
+    await enter();
+    await flow;
+  } finally {
+    delete process.env.FAKE_YKMAN_OTP;
+    delete process.env.FAKE_YKMAN_OTP_STATE;
+    delete process.env.FAKE_YKMAN_INFO_UNAVAILABLE;
+    keychain.delete("otp-test");
+  }
+}, 15000);
 
 test("the update notice stays under the title when the screen changes", async () => {
   const notice = "keysmith 0.2.0 is out: https://github.com/patrickhere/keysmith/releases/latest";

@@ -9,6 +9,10 @@ export type Key = { serial: string; model: string };
 export type Keys = { keys: Key[]; total: number };
 
 export type SlotState = "programmed" | "empty" | "unknown";
+export type OtpStatus = "enabled" | "disabled" | "unsupported" | "unknown";
+type EnableOtpResult = { status: "enabled" | "locked" | "wrong-code" } | { status: "failed"; error: string };
+
+export const OTP_CONNECTION_ERROR = "The connection type required for this command is not supported/enabled on the YubiKey.";
 
 let ykmanPath: string | null = null;
 
@@ -41,14 +45,14 @@ export function ykman(): string {
 }
 
 // secrets go in on stdin so they never show up in the process list
-export async function run(args: string[], stdin?: string, secrets: string[] = []): Promise<RunResult> {
+export async function run(args: string[], stdin?: string, secrets: string[] = [], timeout = 60_000): Promise<RunResult> {
   const proc = Bun.spawn([ykman(), ...args], {
     stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
     stdout: "pipe",
     stderr: "pipe",
     env: process.env,
     windowsHide: true,
-    timeout: 60_000,
+    timeout,
   });
   const [out, err, code] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -83,8 +87,8 @@ export function parseYkmanMajor(output: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-export async function listKeys(): Promise<Keys> {
-  const r = await run(["list"]);
+export async function listKeys(timeout?: number): Promise<Keys> {
+  const r = await run(["list"], undefined, [], timeout);
   if (r.code !== 0) throw new Error(`couldn't list keys: ${errorOf(r)}`);
   const lines = r.out.split(/\r?\n/).filter((l) => l.trim());
   const keys: Key[] = [];
@@ -93,6 +97,44 @@ export async function listKeys(): Promise<Keys> {
     if (m) keys.push({ serial: m[2]!, model: m[1]!.replace(/\s*\[[^\]]*\]\s*$/, "").trim() });
   }
   return { keys, total: lines.length };
+}
+
+export function parseOtpStatus(output: string): OtpStatus {
+  const usb = output.match(/^[ \t]*Yubico OTP[ \t]+(Enabled|Disabled|Not available)(?=[ \t\r\n]|$)/m)?.[1];
+  if (usb === "Enabled") return "enabled";
+  if (usb === "Disabled") return "disabled";
+  if (usb === "Not available") return "unsupported";
+  const interfaces = output.match(/^Enabled USB interfaces: ([^\r\n]+)/m)?.[1];
+  return interfaces?.split(",").some((name) => name.trim() === "OTP") ? "enabled" : "unknown";
+}
+
+export async function otpStatus(serial: string): Promise<OtpStatus> {
+  const r = await run(["--device", serial, "info"]).catch(() => null);
+  return r?.code === 0 ? parseOtpStatus(r.out) : "unknown";
+}
+
+export async function enableOtp(serial: string, lockCode?: string): Promise<EnableOtpResult> {
+  const args = ["--device", serial, "config", "usb", "--enable", "OTP", "--force"];
+  // --force skips ykman's masked prompt, so the lock code has to go in argv
+  if (lockCode !== undefined) args.push("--lock-code", lockCode);
+  const r = await run(args, undefined, lockCode ? [lockCode] : []).catch(() => null);
+  if (!r) return { status: "failed", error: "ykman stopped unexpectedly." };
+  if (r.code !== 0) {
+    const error = errorOf(r);
+    if (error.endsWith("Configuration is locked - supply the --lock-code option.")) return { status: "locked" };
+    if (lockCode && (error.endsWith("Failed to configure USB applications.") || error.endsWith("Lock code has the wrong format."))) {
+      return { status: "wrong-code" };
+    }
+    return { status: "failed", error };
+  }
+
+  const deadline = Date.now() + 20_000;
+  while (Date.now() + 1000 < deadline) {
+    await Bun.sleep(1000);
+    const found = await listKeys(Math.max(1, deadline - Date.now())).catch(() => null);
+    if (found?.keys.some((key) => key.serial === serial) && (await otpStatus(serial)) !== "disabled") return { status: "enabled" };
+  }
+  return { status: "failed", error: "the key didn't come back. unplug it, plug it back in and try again." };
 }
 
 export async function slotStatus(serial: string): Promise<[SlotState, SlotState]> {

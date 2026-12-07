@@ -6,7 +6,7 @@ import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./sh
 import { deletePattern, loadProfiles, readPattern, savePattern, saveProfiles, type Profile } from "./store";
 import { checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
-import { deleteSlot, listKeys, slotStatus, version, ykman, type Key } from "./ykman";
+import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, slotStatus, version, writeStatic, ykman, type Key } from "./ykman";
 
 const PRESS_CHOICES = [
   { name: "password", value: "password" as PressMode },
@@ -134,6 +134,70 @@ function summary(job: Job) {
   for (const [k, v] of Object.entries(job.values)) ui.say(`  {${k}} = ${v}`, "dim");
 }
 
+const OTP_UNSUPPORTED = "this model can't store a static password.";
+
+// in swap mode the first answer sticks for the rest of the stack instead of asking per key
+let stickyOtp = false;
+let otpAnswer: boolean | null = null;
+
+async function confirmOtp(keys: Key[]) {
+  for (const key of keys) ui.say(`otp is turned off on ${keyLabel(key)}. keysmith can turn it back on.`, "warn");
+  if (stickyOtp && otpAnswer !== null) return otpAnswer;
+  const answer = (await ui.confirm("turn otp back on?", true)) === true;
+  if (stickyOtp) otpAnswer = answer;
+  return answer;
+}
+
+async function restoreOtp(key: Key): Promise<string | null> {
+  const label = keyLabel(key);
+  const enable = (code?: string) => ui.busy(`turning otp back on for ${label}`, () => enableOtp(key.serial, code));
+  let result = await enable();
+  if (result.status === "locked") {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const code = (await ui.secret(`lock code for ${label} (32 hex digits)`))?.trim();
+      if (code === undefined) return "otp is still off.";
+      if (/^[0-9a-f]{32}$/i.test(code)) result = await enable(code);
+      if (result.status !== "wrong-code" && result.status !== "locked") break;
+      if (attempt === 0) ui.say("couldn't enable otp with that lock code. try again.", "err");
+    }
+  }
+  if (result.status === "enabled") return null;
+  if (result.status === "failed") return result.error;
+  return "couldn't enable otp with that lock code.";
+}
+
+async function prepareOtp(keys: Key[]): Promise<Map<string, string>> {
+  const blocked = new Map<string, string>();
+  const disabled: Key[] = [];
+  for (const key of keys) {
+    const status = await ui.busy(`checking otp on ${keyLabel(key)}`, () => otpStatus(key.serial));
+    if (status === "unsupported") blocked.set(key.serial, OTP_UNSUPPORTED);
+    if (status === "disabled") disabled.push(key);
+  }
+  if (disabled.length) {
+    const yes = await confirmOtp(disabled);
+    for (const key of disabled) {
+      const err = yes ? await restoreOtp(key) : "otp is still off.";
+      if (err) blocked.set(key.serial, err);
+    }
+  }
+  return blocked;
+}
+
+async function writeKey(job: Job, key: Key, blocked?: Map<string, string>): Promise<string | null> {
+  const problem = (blocked ?? await prepareOtp([key])).get(key.serial);
+  if (problem) return problem;
+  const label = keyLabel(key);
+  return writeJob(job, key.serial, async (serial, slot, value, enter) => {
+    const write = () => ui.busy(`writing ${label}`, () => writeStatic(serial, slot, value, enter));
+    const err = await write();
+    if (!err?.endsWith(OTP_CONNECTION_ERROR)) return err;
+    if (await ui.busy(`checking otp on ${label}`, () => otpStatus(serial)) === "unsupported") return OTP_UNSUPPORTED;
+    if (!(await confirmOtp([key]))) return "otp is still off.";
+    return (await restoreOtp(key)) ?? await write();
+  });
+}
+
 export async function programOne() {
   ui.screen("program a key");
   const key = await singleKey();
@@ -148,7 +212,7 @@ export async function programOne() {
       ui.say("cancelled, nothing was written.", "warn");
       return ui.pause();
     }
-    const err = await ui.busy("writing", () => writeJob(job, key.serial));
+    const err = await writeKey(job, key);
     if (err) ui.say(err, "err");
     else ui.say(`${label} is done. test it on the real sign-in screen.`, "ok");
   } finally {
@@ -178,9 +242,10 @@ export async function programMany() {
         ui.say("cancelled, nothing was written.", "warn");
         return ui.pause();
       }
+      const blocked = await prepareOtp(keys);
       for (const key of keys) {
         const label = keyLabel(key);
-        const err = await ui.busy(`writing ${label}`, () => writeJob(job, key.serial));
+        const err = await writeKey(job, key, blocked);
         if (err) {
           failed.set(key.serial, { label, err });
           ui.say(`${label}: ${err}`, "err");
@@ -190,6 +255,7 @@ export async function programMany() {
         }
       }
     } else {
+      stickyOtp = true;
       ui.say(`every key you plug in gets ${overwriteText(job)} overwritten without asking again.`, "warn");
       while (await ui.confirm("plug in the next key", true)) {
         const key = await singleKey();
@@ -199,7 +265,7 @@ export async function programMany() {
           ui.say(`${label} is already done. swap in the next one.`, "warn");
           continue;
         }
-        const err = await ui.busy(`writing ${label}`, () => writeJob(job, key.serial));
+        const err = await writeKey(job, key);
         if (err) {
           failed.set(key.serial, { label, err });
           ui.say(`${label}: ${err}`, "err");
@@ -213,6 +279,8 @@ export async function programMany() {
     ui.say(`programmed: ${done.size}${done.size ? ` (${[...done.values()].join("; ")})` : ""}`, done.size ? "ok" : "info");
     for (const { label, err } of failed.values()) ui.say(`failed ${label}: ${err}`, "err");
   } finally {
+    stickyOtp = false;
+    otpAnswer = null;
     clearJob(job);
   }
   await ui.pause();
@@ -263,9 +331,12 @@ export async function checkKeys() {
     if (total === 0) ui.say("no keys found.", "err");
     const missing = total - keys.length;
     if (missing > 0) ui.say(`${missing} key(s) don't report a serial number.`, "warn");
+    const otpLabels = { enabled: "on", disabled: "off", unsupported: "not available", unknown: "unknown" };
     for (const key of keys) {
+      const otp = await otpStatus(key.serial);
       const [a, b] = await slotStatus(key.serial);
       ui.say(keyLabel(key));
+      ui.say(`  otp over usb: ${otpLabels[otp]}`, "dim");
       ui.say(`  short press (slot 1): ${a}`, "dim");
       ui.say(`  long press (slot 2): ${b}`, "dim");
     }

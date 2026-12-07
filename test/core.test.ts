@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { buildJob, writeJob, type Job } from "../src/job";
 import { loadProfiles, saveProfiles, type Profile } from "../src/store";
 import { checkPattern, checkPresses, fill, isTypeable, placeholders, staticLength } from "../src/text";
-import { deleteSlot, listKeys, parseYkmanMajor, slotStatus, useYkman } from "../src/ykman";
+import { deleteSlot, enableOtp, listKeys, otpStatus, parseOtpStatus, parseYkmanMajor, slotStatus, useYkman } from "../src/ykman";
 
 const dir = mkdtempSync(join(tmpdir(), "keysmith-test-"));
 const log = join(dir, "calls.log");
 const wrapper = join(dir, "ykman");
+const otpFile = join(dir, "otp");
 writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fake-ykman.ts")}" "$@"\n`);
 chmodSync(wrapper, 0o755);
 useYkman(wrapper);
@@ -28,8 +29,11 @@ const profile: Profile = { id: "p1", name: "test", username: "admin", short: "pa
 
 beforeEach(() => {
   rmSync(log, { force: true });
+  rmSync(otpFile, { force: true });
   delete process.env.FAKE_YKMAN_FAIL_SLOT;
+  delete process.env.FAKE_YKMAN_OTP;
   process.env.FAKE_YKMAN_KEYS = "111";
+  process.env.FAKE_YKMAN_OTP_STATE = otpFile;
 });
 
 describe("text", () => {
@@ -125,6 +129,55 @@ describe("ykman", () => {
 
   test("reads slot status", async () => {
     expect(await slotStatus("111")).toEqual(["programmed", "empty"]);
+  });
+
+  test("reads USB OTP separately from NFC and reports unknown when missing", () => {
+    const info = [
+      "Device type: YubiKey 5 NFC",
+      "Serial number: 111",
+      "Firmware version: 5.4.3",
+      "Form factor: Keychain (USB-A)",
+      "Enabled USB interfaces: FIDO, CCID",
+      "NFC transport is enabled",
+      "",
+      "Applications\tUSB          \tNFC",
+      "Yubico OTP  \tDisabled     \tEnabled",
+      "FIDO U2F    \tEnabled      \tEnabled",
+      "FIDO2       \tEnabled      \tEnabled",
+      "OATH        \tEnabled      \tEnabled",
+      "PIV         \tEnabled      \tEnabled",
+      "OpenPGP     \tEnabled      \tEnabled",
+      "YubiHSM Auth\tNot available\tNot available",
+    ].join("\r\n");
+    expect(parseOtpStatus(info)).toBe("disabled");
+    expect(parseOtpStatus(info.replace("Disabled     \tEnabled", "Not available\tEnabled"))).toBe("unsupported");
+    expect(parseOtpStatus(info.replace("Disabled     \tEnabled", "Enabled      \tDisabled").replace("FIDO, CCID", "OTP, FIDO, CCID"))).toBe("enabled");
+    expect(parseOtpStatus(info.replace(/^Yubico OTP.*\r\n/m, ""))).toBe("unknown");
+    expect(parseOtpStatus("Applications\r\nYubico OTP  \tDisabled")).toBe("disabled");
+    expect(parseOtpStatus("Enabled USB interfaces: OTP, FIDO, CCID")).toBe("enabled");
+  });
+
+  test("enables USB OTP and checks the key is back before returning", async () => {
+    process.env.FAKE_YKMAN_OTP = "disabled";
+    expect(await otpStatus("111")).toBe("disabled");
+    expect(await enableOtp("111")).toEqual({ status: "enabled" });
+    expect(await otpStatus("111")).toBe("enabled");
+    expect(calls().map((c) => c.args)).toEqual([
+      ["--device", "111", "info"],
+      ["--device", "111", "config", "usb", "--enable", "OTP", "--force"],
+      ["list"],
+      ["--device", "111", "info"],
+      ["--device", "111", "info"],
+    ]);
+  });
+
+  test("distinguishes locked config and accepts the correct lock code", async () => {
+    process.env.FAKE_YKMAN_OTP = "locked";
+    expect(await otpStatus("111")).toBe("disabled");
+    expect(await enableOtp("111")).toEqual({ status: "locked" });
+    expect(await enableOtp("111", "99999999999999999999999999999999")).toEqual({ status: "wrong-code" });
+    expect(await enableOtp("111", "0123456789abcdef0123456789abcdef")).toEqual({ status: "enabled" });
+    expect(await otpStatus("111")).toBe("enabled");
   });
 
   test("delete uses --force", async () => {

@@ -29,12 +29,12 @@ export function overwriteText(job: Job): string {
   return parts.join(" and ");
 }
 
-export async function writeJob(job: Job, serial: string): Promise<string | null> {
+export async function writeJob(job: Job, serial: string, write = writeStatic): Promise<string | null> {
   let wrote = false;
   for (const slot of [1, 2] as const) {
     const text = job.slots[slot - 1];
     if (text === null) continue;
-    const err = await writeStatic(serial, slot, text, job.profile.enter);
+    const err = await write(serial, slot, text, job.profile.enter);
     if (err) {
       const which = slot === 1 ? "short press" : "long press";
       return wrote ? `the short press was written but the long press failed: ${err}` : `the ${which} failed: ${err}`;
