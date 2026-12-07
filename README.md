@@ -7,7 +7,7 @@ programs yubikey otp slots so a touch types a login for you. runs on windows, ma
 
 a profile says what each press types. a short tap can type the password, and a long press (about 3 seconds) can type the username, tab, then the password. either one can hit enter at the end or leave a slot alone.
 
-passwords can have placeholders like `Word{vlan}Word!`. keysmith asks for `vlan` when you program a key, so one profile covers every site that follows the same scheme. the values you type for placeholders show on screen, so keep the secret part in the password itself.
+passwords can have placeholders like `{site}` or `{room}`. keysmith asks for each one when you program a key, so one profile covers every site that follows the same scheme. the values you type for placeholders show on screen, so keep the secret part in the password itself.
 
 ## running it
 

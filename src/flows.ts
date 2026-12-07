@@ -276,7 +276,7 @@ export async function checkKeys() {
 }
 
 async function askPattern(): Promise<string | null> {
-  ui.say("put {name} anywhere a value changes per job, like Word{vlan}Word! or {site}Pass1.", "dim");
+  ui.say("put {name} anywhere a value changes per job, like {site} or {room}.", "dim");
   ui.say("keysmith asks for each value when you program a key.", "dim");
   while (true) {
     const a = await ui.secret("password");
