@@ -61,10 +61,13 @@ async function exercise(keychain: boolean) {
       await Bun.sleep(20);
     }
     const tail = screen.text().replaceAll(password, "[fixture password]");
+    const rawTail = output.replaceAll(password, "[fixture password]").slice(-2000);
+    console.error(`raw PTY output (tail): ${JSON.stringify(rawTail)}`);
     throw new Error(`never saw "${label}" (exit ${proc.exitCode}):\n${tail}`);
   }
 
   try {
+    await sendAfter("profiles: 0");
     if (keychain) {
       await sendAfter("what do you want to do", down + enter);
       await sendAfter("profile name", "field profile" + enter);

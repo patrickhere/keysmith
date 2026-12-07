@@ -121,6 +121,19 @@ async function feedTouch(serial: string, slot: Slot, submit = true) {
   }
 }
 
+test("escape redraws the main menu and quit exits it", async () => {
+  seed();
+  const flow = mainMenu();
+  await until(menu);
+  input.pressEscape();
+  // a lone escape is only treated as the esc key after a short wait for more bytes
+  await Bun.sleep(200);
+  expect(await until(menu)).toContain("quit");
+  await pick(menu, 8);
+  await flow;
+  expect(await frame()).not.toContain(menu);
+});
+
 test("first run offers import and add, then programs and verifies both presses on an empty key", async () => {
   const flow = mainMenu();
   const welcome = await until("no profiles yet. import a file from a teammate, or make your own.");

@@ -802,7 +802,7 @@ export async function mainMenu(): Promise<void> {
     if (skipped.length) ui.say(`skipped ${skipped.length} invalid profile entr${skipped.length === 1 ? "y" : "ies"}. see profiles.`, "warn");
     const firstRun = !profiles.length && !skipped.length;
     if (firstRun) ui.say("no profiles yet. import a file from a teammate, or make your own.");
-    const pick = await ui.choose("what do you want to do", [
+    const pick = await ui.choose<(() => Promise<void>) | "quit">("what do you want to do", [
       ...(firstRun ? [
         { name: "import a shared file", value: importFlow },
         { name: "add a profile", value: addProfile },
@@ -815,9 +815,10 @@ export async function mainMenu(): Promise<void> {
       { name: "wipe", value: wipe },
       { name: "export profiles", value: exportFlow },
       { name: "import profiles", value: importFlow },
-      { name: "quit", value: null },
+      { name: "quit", value: "quit" as const },
     ]);
-    if (!pick) return;
+    if (pick === "quit") return;
+    if (pick === null) continue;
     try {
       await pick();
     } catch (e) {
