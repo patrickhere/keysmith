@@ -16,7 +16,7 @@ mkdirSync("dist", { recursive: true });
 for (const target of targets) {
   const name = `keysmith-${target.slice(4)}${target.includes("windows") ? ".exe" : ""}`;
   const result = await Bun.build({
-    entrypoints: ["./src/main.tsx"],
+    entrypoints: ["./src/cli.tsx"],
     plugins: [createSolidTransformPlugin()],
     define: {
       "process.env.OPENTUI_LIBC": JSON.stringify("glibc"),

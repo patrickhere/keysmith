@@ -83,4 +83,3 @@ export async function main(args = process.argv, createRenderer = createCliRender
   return 0;
 }
 
-if (import.meta.main) process.exit(await main());
