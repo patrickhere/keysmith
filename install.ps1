@@ -121,15 +121,30 @@
         Write-InstallStep 'checksum ok'
     }
 
-    function Add-InstallShortcut($Folder, $Name, $Target, $Message) {
+    function Find-WindowsTerminal {
+        $found = Get-Command wt.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) { return $found.Path }
+        $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\wt.exe'
+        if ([IO.File]::Exists($alias)) { return $alias }
+    }
+
+    function Add-InstallShortcut($Folder, $Name, $Target, $Message, $Icon) {
         try {
             $linkPath = Join-Path $Folder $Name
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($linkPath))
+            $wt = Find-WindowsTerminal
             $shell = New-Object -ComObject WScript.Shell
             $shortcut = $shell.CreateShortcut($linkPath)
-            $shortcut.TargetPath = $Target
+            if ($wt) {
+                $shortcut.TargetPath = $wt
+                $shortcut.Arguments = "--title keysmith `"$Target`""
+                $Message = "$Message (opens in windows terminal)"
+            } else {
+                $shortcut.TargetPath = $Target
+                $shortcut.Arguments = ''
+            }
             $shortcut.WorkingDirectory = $env:USERPROFILE
-            $shortcut.IconLocation = "$Target,0"
+            $shortcut.IconLocation = if ($Icon) { "$Icon,0" } else { "$Target,0" }
             $shortcut.Description = 'program yubikey otp slots'
             $shortcut.Save()
             Write-InstallStep $Message
@@ -221,67 +236,252 @@
         Write-InstallText $manual DarkGray
     }
 
-    function Add-Uninstaller($Dir, $Target, $Version) {
+    function Save-KeysmithIcon($Dir, $Work) {
+        $icon = Join-Path $Dir 'keysmith.ico'
+        $part = Join-Path $Work 'keysmith.ico'
+        $stream = $null
+        try {
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -OutFile $part `
+                -Uri 'https://raw.githubusercontent.com/patrickhere/keysmith/main/assets/keysmith.ico'
+            $head = [byte[]]::new(4)
+            $stream = [IO.File]::OpenRead($part)
+            $read = $stream.Read($head, 0, 4)
+            $stream.Dispose()
+            $stream = $null
+            if ($read -eq 4 -and $head[0] -eq 0 -and $head[1] -eq 0 -and $head[2] -eq 1 -and $head[3] -eq 0) {
+                Copy-Item -LiteralPath $part -Destination $icon -Force
+            }
+        } catch {
+        } finally {
+            if ($stream) { $stream.Dispose() }
+        }
+        if ([IO.File]::Exists($icon)) { return $icon }
+    }
+
+    function Add-Uninstaller($Dir, $Target, $Version, $Icon) {
         $uninstaller = Join-Path $Dir 'uninstall.ps1'
-        $script = @'
+        $head = @'
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$useColor = -not [Console]::IsOutputRedirected -and
+    $null -eq [Environment]::GetEnvironmentVariable('NO_COLOR')
+
+'@
+        $helpers = foreach ($name in 'Write-InstallText', 'Write-InstallStep', 'Write-InstallBanner') {
+            (Get-Command $name -CommandType Function).ScriptBlock.Ast.Extent.Text + "`r`n`r`n"
+        }
+        $body = @'
 $dir = $PSScriptRoot
 $target = Join-Path $dir 'keysmith.exe'
+$settings = Join-Path $env:APPDATA 'keysmith'
+$minimum = '0.1.0-rc.3'
 
-if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and
-    (Read-Host 'also remove your profiles and saved passwords? (y/N)') -match '^(y|yes)$') {
-    Write-Host ':: removing profiles and saved passwords'
-    if ([IO.File]::Exists($target)) {
-        try { @() | & $target --purge 2>$null | Out-Null } catch { }
+function Compare-KeysmithVersion($A, $B) {
+    $pattern = '^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$'
+    $x = [regex]::Match($A, $pattern)
+    $y = [regex]::Match($B, $pattern)
+    foreach ($i in 1..3) {
+        $left = [decimal]$x.Groups[$i].Value
+        $right = [decimal]$y.Groups[$i].Value
+        if ($left -ne $right) { return [Math]::Sign($left - $right) }
     }
-    $settings = Join-Path $env:APPDATA 'keysmith'
-    if (Test-Path -LiteralPath $settings) {
-        Remove-Item -LiteralPath $settings -Recurse -Force
+    $pre = $x.Groups[4].Value
+    $other = $y.Groups[4].Value
+    if ($pre -ceq $other) { return 0 }
+    if (-not $other) { return -1 }
+    if (-not $pre) { return 1 }
+    $left = $pre.Split('.')
+    $right = $other.Split('.')
+    for ($i = 0; $i -lt [Math]::Min($left.Count, $right.Count); $i++) {
+        if ($left[$i] -ceq $right[$i]) { continue }
+        $leftNum = $left[$i] -match '^\d+$'
+        $rightNum = $right[$i] -match '^\d+$'
+        if ($leftNum -and $rightNum) { return [Math]::Sign([decimal]$left[$i] - [decimal]$right[$i]) }
+        if ($leftNum) { return -1 }
+        if ($rightNum) { return 1 }
+        return [Math]::Sign([string]::CompareOrdinal($left[$i], $right[$i]))
+    }
+    return [Math]::Sign($left.Count - $right.Count)
+}
+
+function Invoke-Limited($Exe, $Argument, $Seconds) {
+    $out = [IO.Path]::GetTempFileName()
+    $err = [IO.Path]::GetTempFileName()
+    $in = [IO.Path]::GetTempFileName()
+    $process = $null
+    try {
+        $process = Start-Process -FilePath $Exe -ArgumentList $Argument -NoNewWindow -PassThru `
+            -RedirectStandardInput $in -RedirectStandardOutput $out -RedirectStandardError $err
+        $null = $process.Handle
+        if (-not $process.WaitForExit($Seconds * 1000)) {
+            try { $process.Kill() } catch { }
+            return $null
+        }
+        $process.WaitForExit()
+        return [pscustomobject]@{ Code = $process.ExitCode; Output = [IO.File]::ReadAllText($out) }
+    } catch {
+        return $null
+    } finally {
+        if ($process) { $process.Dispose() }
+        Remove-Item -LiteralPath $out, $err, $in -Force -ErrorAction SilentlyContinue
     }
 }
 
-Write-Host ':: removing keysmith and its shortcuts'
-$files = @($target, (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\keysmith.lnk'))
-$desktop = [Environment]::GetFolderPath('Desktop')
-if ($desktop) { $files += Join-Path $desktop 'keysmith.lnk' }
-foreach ($file in $files) {
-    if ([IO.File]::Exists($file)) {
-        Remove-Item -LiteralPath $file -Force
+function Test-PurgeSupported($Exe) {
+    $result = Invoke-Limited $Exe '--version' 10
+    if (-not $result -or $result.Code -ne 0) { return $false }
+    $line = @($result.Output -split "`r?`n")[0]
+    foreach ($word in ($line -split '\s+')) {
+        if ($word -match '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') {
+            return (Compare-KeysmithVersion $word $minimum) -gt 0
+        }
+    }
+    return $false
+}
+
+function Get-ProfileIds($Path) {
+    try {
+        $text = [IO.File]::ReadAllText($Path)
+    } catch {
+        return @()
+    }
+    $ids = @()
+    try {
+        $json = $text | ConvertFrom-Json
+        foreach ($profile in @($json.profiles)) {
+            if ($profile -and $profile.id -is [string] -and $profile.id) { $ids += $profile.id }
+        }
+    } catch {
+        foreach ($m in [regex]::Matches($text, '"id"\s*:\s*"([^"\\]+)"')) { $ids += $m.Groups[1].Value }
+    }
+    return @($ids | Select-Object -Unique)
+}
+
+function Remove-SavedCredentials($Ids) {
+    $ErrorActionPreference = 'Continue'
+    try {
+        $listing = @(cmdkey /list 2>&1)
+        if ($LASTEXITCODE -ne 0) { return $null }
+        $targets = foreach ($row in $listing) {
+            if ("$row" -match '^\s*Target:\s*(.+?)\s*$') { $Matches[1] }
+        }
+        $word = '(?<![A-Za-z0-9])keysmith(?![A-Za-z0-9])'
+        $removed = 0
+        foreach ($entry in @($targets)) {
+            if ($entry -notmatch '(?i)keysmith') { continue }
+            if (@($Ids).Count -gt 0) {
+                $hit = $false
+                foreach ($id in $Ids) {
+                    if ($entry.IndexOf($id, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hit = $true }
+                }
+                if (-not $hit) { continue }
+            } elseif ($entry -notmatch "(?i)$word") {
+                continue
+            }
+            $name = $entry -replace '^[A-Za-z]+:target=', ''
+            $null = cmdkey "/delete:$name" 2>&1
+            if ($LASTEXITCODE -ne 0 -and $name -ne $entry) {
+                $null = cmdkey "/delete:$entry" 2>&1
+            }
+            if ($LASTEXITCODE -eq 0) { $removed++ }
+        }
+        return $removed
+    } catch {
+        return $null
     }
 }
 
-Write-Host ':: removing keysmith from your path'
-$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-$newPath = (($userPath -split ';') | Where-Object {
-    -not [string]::Equals($_, $dir, [StringComparison]::OrdinalIgnoreCase)
-}) -join ';'
-if ($newPath -ne $userPath) {
-    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+function Remove-IfPresent($Path, $Message) {
+    if ([IO.File]::Exists($Path)) {
+        Remove-Item -LiteralPath $Path -Force
+        if ($Message) { Write-InstallStep $Message }
+    }
 }
 
-$registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\keysmith'
-if (Test-Path -LiteralPath $registry) {
-    Remove-Item -LiteralPath $registry -Recurse -Force
-}
+$interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+try {
+    if (-not [Console]::IsOutputRedirected) { Write-InstallBanner }
 
-$cleanup = New-Object System.Diagnostics.ProcessStartInfo
-$cleanup.FileName = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
-$cleanup.Arguments = '/d /v:on /c ping -n 2 127.0.0.1 >nul & del /f /q "!KEYSMITH_UNINSTALL_DIR!\uninstall.ps1" & rd "!KEYSMITH_UNINSTALL_DIR!" 2>nul'
-$cleanup.WorkingDirectory = [Environment]::SystemDirectory
-$cleanup.UseShellExecute = $false
-$cleanup.CreateNoWindow = $true
-$cleanup.EnvironmentVariables['KEYSMITH_UNINSTALL_DIR'] = $dir
-[void][Diagnostics.Process]::Start($cleanup)
-Write-Host ':: uninstalled keysmith'
+    $purge = $interactive -and
+        (Read-Host 'also remove your profiles and saved passwords? (y/N)') -match '^(y|yes)$'
+    $ids = @()
+    $cleared = $false
+    $count = $null
+    if ($purge) {
+        Write-InstallStep 'clearing saved passwords, this can take a few seconds'
+        $ids = Get-ProfileIds (Join-Path $settings 'settings.json')
+        if ([IO.File]::Exists($target) -and (Test-PurgeSupported $target)) {
+            $result = Invoke-Limited $target '--purge' 15
+            $cleared = $null -ne $result -and $result.Code -eq 0
+        }
+        if (-not $cleared) { $count = Remove-SavedCredentials $ids }
+    }
+
+    Remove-IfPresent $target 'removed keysmith.exe'
+    Remove-IfPresent (Join-Path $dir 'keysmith.ico') $null
+    Remove-IfPresent (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\keysmith.lnk') 'removed the start menu shortcut'
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    if ($desktop) { Remove-IfPresent (Join-Path $desktop 'keysmith.lnk') 'removed the desktop shortcut' }
+
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ($userPath) {
+        $newPath = (($userPath -split ';') | Where-Object {
+            -not [string]::Equals($_, $dir, [StringComparison]::OrdinalIgnoreCase)
+        }) -join ';'
+        if ($newPath -ne $userPath) {
+            [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+            Write-InstallStep 'removed keysmith from your path'
+        }
+    }
+
+    $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\keysmith'
+    if (Test-Path -LiteralPath $registry) {
+        Remove-Item -LiteralPath $registry -Recurse -Force
+        Write-InstallStep 'removed the uninstall entry'
+    }
+
+    if ($purge) {
+        $hadSettings = Test-Path -LiteralPath $settings
+        if ($hadSettings) { Remove-Item -LiteralPath $settings -Recurse -Force }
+        if ($cleared) {
+            Write-InstallStep 'removed your profiles and saved passwords'
+        } elseif ($null -ne $count) {
+            if ($hadSettings) { Write-InstallStep 'removed your profiles' }
+            Write-InstallStep ('removed {0} saved {1}' -f $count, $(if ($count -eq 1) { 'password' } else { 'passwords' }))
+        } else {
+            if ($hadSettings) { Write-InstallStep 'removed your profiles' }
+            Write-InstallText 'couldn''t clear saved passwords automatically. they stay in windows credential manager under "keysmith".' DarkGray
+        }
+    }
+
+    $cleanup = New-Object System.Diagnostics.ProcessStartInfo
+    $cleanup.FileName = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+    $cleanup.Arguments = '/d /v:on /c ping -n 2 127.0.0.1 >nul & del /f /q "!KEYSMITH_UNINSTALL_DIR!\uninstall.ps1" & rd "!KEYSMITH_UNINSTALL_DIR!" 2>nul'
+    $cleanup.WorkingDirectory = [Environment]::SystemDirectory
+    $cleanup.UseShellExecute = $false
+    $cleanup.CreateNoWindow = $true
+    $cleanup.EnvironmentVariables['KEYSMITH_UNINSTALL_DIR'] = $dir
+    [void][Diagnostics.Process]::Start($cleanup)
+    Write-InstallText 'keysmith is uninstalled.' DarkYellow
+} catch {
+    Write-InstallText "keysmith: $($_.Exception.Message)" Red
+}
+if ($interactive) {
+    Write-InstallText 'press enter to close' DarkGray
+    [void][Console]::ReadLine()
+}
 '@
+        $script = $head + ($helpers -join '') + $body
         [IO.File]::WriteAllText($uninstaller, $script, [Text.Encoding]::ASCII)
         $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\keysmith'
         [void](New-Item -Path $registry -Force)
+        $displayIcon = "$Target,0"
+        if ($Icon) { $displayIcon = $Icon }
         $strings = @{
             DisplayName = 'keysmith'
             DisplayVersion = ($Version -creplace '^v', '')
             Publisher = 'patrick'
-            DisplayIcon = "$Target,0"
+            DisplayIcon = $displayIcon
             InstallLocation = $Dir
             UninstallString = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$uninstaller`""
         }
@@ -390,8 +590,9 @@ Write-Host ':: uninstalled keysmith'
             $next = 'open a new terminal and run keysmith'
         }
 
+        $icon = Save-KeysmithIcon $dir $tmp
         Add-InstallShortcut $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\keysmith.lnk' $target `
-            'added keysmith to the start menu'
+            'added keysmith to the start menu' $icon
         try {
             $desktop = $env:KEYSMITH_DESKTOP_SHORTCUT -eq '1'
             if ($env:KEYSMITH_DESKTOP_SHORTCUT -notin '0', '1' -and
@@ -400,14 +601,14 @@ Write-Host ':: uninstalled keysmith'
             }
             if ($desktop) {
                 Add-InstallShortcut ([Environment]::GetFolderPath('Desktop')) 'keysmith.lnk' $target `
-                    'added a desktop shortcut'
+                    'added a desktop shortcut' $icon
             }
         } catch {
             Write-InstallText 'keysmith: could not add the desktop shortcut' DarkGray
         }
 
         $step = 'installed keysmith, but could not set up its uninstaller'
-        Add-Uninstaller $dir $target $version
+        Add-Uninstaller $dir $target $version $icon
         try {
             Confirm-Ykman
         } catch {

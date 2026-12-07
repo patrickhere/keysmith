@@ -103,6 +103,17 @@ shell_quote() {
     printf '%s' "$1" | sed "s/'/'\\\\''/g"
 }
 
+banner_rows() {
+    cat <<'BANNER'
+  ██╗  ██╗ ███████╗ ██╗   ██╗ ███████╗ ███╗   ███╗ ██╗ ████████╗ ██╗  ██╗
+  ██║ ██╔╝ ██╔════╝ ╚██╗ ██╔╝ ██╔════╝ ████╗ ████║ ██║ ╚══██╔══╝ ██║  ██║
+  █████╔╝  █████╗    ╚████╔╝  ███████╗ ██╔████╔██║ ██║    ██║    ███████║
+  ██╔═██╗  ██╔══╝     ╚██╔╝   ╚════██║ ██║╚██╔╝██║ ██║    ██║    ██╔══██║
+  ██║  ██╗ ███████╗    ██║    ███████║ ██║ ╚═╝ ██║ ██║    ██║    ██║  ██║
+  ╚═╝  ╚═╝ ╚══════╝    ╚═╝    ╚══════╝ ╚═╝     ╚═╝ ╚═╝    ╚═╝    ╚═╝  ╚═╝
+BANNER
+}
+
 write_uninstaller() {
     printf "#!/bin/sh\npath_rc='%s'\n" "$path_rc" || return 1
     cat <<'UNINSTALL'
@@ -111,33 +122,139 @@ set -e
 dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
 target=$dir/keysmith
 os=$(uname -s)
+minimum=0.1.0-rc.3
 if [ "$os" = Darwin ]; then
     settings=$HOME/Library/Application\ Support/keysmith
+    vault='in your login keychain'
 else
     settings=${XDG_CONFIG_HOME:-$HOME/.config}/keysmith
+    vault='in your keyring'
 fi
 
+brass= dim= reset=
+if [ -t 1 ] && [ -z "${NO_COLOR+x}" ]; then
+    case "${COLORTERM:-}" in
+        truecolor|24bit) brass=$(printf '\033[38;2;201;162;39m') ;;
+        *) brass=$(printf '\033[33m') ;;
+    esac
+    dim=$(printf '\033[2m')
+    reset=$(printf '\033[0m')
+fi
+
+step() {
+    printf '%s::%s %s\n' "$brass" "$reset" "$*"
+}
+
+run_limited() {
+    limit=$1 out=$2
+    shift 2
+    "$@" </dev/null >"$out" 2>&1 &
+    pid=$!
+    ( sleep "$limit"; kill -9 "$pid" ) >/dev/null 2>&1 &
+    guard=$!
+    status=0
+    { wait "$pid"; } 2>/dev/null || status=$?
+    kill "$guard" 2>/dev/null || :
+    wait "$guard" 2>/dev/null || :
+    return "$status"
+}
+
+semver_newer() {
+    awk -v a="$1" -v b="$2" '
+        function isnum(s) { return s ~ /^[0-9]+$/ }
+        function cmp(x, y,   i, px, py, cx, cy, nx, ny, n) {
+            i = index(x, "-"); px = i ? substr(x, i + 1) : ""; if (i) x = substr(x, 1, i - 1)
+            i = index(y, "-"); py = i ? substr(y, i + 1) : ""; if (i) y = substr(y, 1, i - 1)
+            split(x, cx, "."); split(y, cy, ".")
+            for (i = 1; i <= 3; i++) {
+                if (cx[i] + 0 != cy[i] + 0) return cx[i] + 0 > cy[i] + 0 ? 1 : -1
+            }
+            if (px == py) return 0
+            if (py == "") return -1
+            if (px == "") return 1
+            nx = split(px, cx, "."); ny = split(py, cy, ".")
+            n = nx < ny ? nx : ny
+            for (i = 1; i <= n; i++) {
+                if ((cx[i] "") == (cy[i] "")) continue
+                if (isnum(cx[i]) && isnum(cy[i])) return cx[i] + 0 > cy[i] + 0 ? 1 : -1
+                if (isnum(cx[i])) return -1
+                if (isnum(cy[i])) return 1
+                return (cx[i] "") > (cy[i] "") ? 1 : -1
+            }
+            return nx > ny ? 1 : (nx < ny ? -1 : 0)
+        }
+        BEGIN { exit !(cmp(a, b) > 0) }'
+}
+
+purge_supported() {
+    out=$(mktemp "${TMPDIR:-/tmp}/keysmith-version.XXXXXX") || return 1
+    if ! run_limited 10 "$out" "$target" --version; then
+        rm -f "$out"
+        return 1
+    fi
+    line=$(sed -n 1p "$out")
+    rm -f "$out"
+    set -f
+    for word in $line; do
+        word=${word#v}
+        if printf '%s\n' "$word" | grep -q '^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\(-[0-9A-Za-z.-][0-9A-Za-z.-]*\)\{0,1\}\(+[0-9A-Za-z.-]*\)\{0,1\}$'; then
+            set +f
+            semver_newer "${word%%+*}" "$minimum"
+            return
+        fi
+    done
+    set +f
+    return 1
+}
+
+UNINSTALL
+    printf 'banner_rows() {\n    cat <<'"'"'BANNER'"'"'\n'
+    banner_rows
+    printf 'BANNER\n}\n'
+    cat <<'UNINSTALL'
+
+if [ -t 1 ]; then
+    printf '%s' "$brass"
+    banner_rows
+    printf '%s  %sprograms yubikey otp slots so a touch types a login%s\n\n' "$reset" "$dim" "$reset"
+fi
+
+purge=
 if [ -t 0 ]; then
     printf 'also remove your profiles and saved passwords? (y/N) '
 fi
 if IFS= read -r answer; then
     case "$answer" in
-        [Yy]|[Yy][Ee][Ss])
-            printf ':: removing profiles and saved passwords\n'
-            if [ -x "$target" ]; then
-                "$target" --purge </dev/null >/dev/null 2>&1 || :
-            fi
-            rm -rf -- "$settings"
-            ;;
+        [Yy]|[Yy][Ee][Ss]) purge=1 ;;
     esac
 fi
 
-printf ':: removing keysmith and its application shortcut\n'
-rm -f -- "$target"
+if [ -n "$purge" ]; then
+    step 'clearing saved passwords, this can take a few seconds'
+    cleared=
+    if [ -x "$target" ] && purge_supported && run_limited 15 /dev/null "$target" --purge; then
+        cleared=1
+    fi
+    rm -rf -- "$settings"
+    if [ -n "$cleared" ]; then
+        step 'removed your profiles and saved passwords'
+    else
+        step "couldn't clear saved passwords automatically. they stay $vault under \"keysmith\"."
+    fi
+fi
+
+if [ -e "$target" ] || [ -L "$target" ]; then
+    rm -f -- "$target"
+    step 'removed keysmith'
+fi
 if [ "$os" = Darwin ]; then
-    rm -rf -- "$HOME/Applications/keysmith.app"
+    shortcut=$HOME/Applications/keysmith.app
 else
-    rm -f -- "$HOME/.local/share/applications/keysmith.desktop"
+    shortcut=$HOME/.local/share/applications/keysmith.desktop
+fi
+if [ -e "$shortcut" ]; then
+    rm -rf -- "$shortcut"
+    step 'removed the application shortcut'
 fi
 if [ -n "$path_rc" ]; then
     quoted_dir=$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")
@@ -145,7 +262,7 @@ if [ -n "$path_rc" ]; then
     printf "export PATH='%s':\"\$PATH\"\n" "$quoted_dir"
 fi
 rm -f -- "$dir/keysmith-uninstall"
-printf ':: uninstalled keysmith\n'
+printf '%skeysmith is uninstalled.%s\n' "$brass" "$reset"
 UNINSTALL
 }
 
@@ -238,13 +355,7 @@ command -v "$1" >/dev/null || fail "$1 is required"
 
 if [ -t 1 ]; then
     printf '%s' "$brass"
-    printf '  %s\n' \
-        '██╗  ██╗ ███████╗ ██╗   ██╗ ███████╗ ███╗   ███╗ ██╗ ████████╗ ██╗  ██╗' \
-        '██║ ██╔╝ ██╔════╝ ╚██╗ ██╔╝ ██╔════╝ ████╗ ████║ ██║ ╚══██╔══╝ ██║  ██║' \
-        '█████╔╝  █████╗    ╚████╔╝  ███████╗ ██╔████╔██║ ██║    ██║    ███████║' \
-        '██╔═██╗  ██╔══╝     ╚██╔╝   ╚════██║ ██║╚██╔╝██║ ██║    ██║    ██╔══██║' \
-        '██║  ██╗ ███████╗    ██║    ███████║ ██║ ╚═╝ ██║ ██║    ██║    ██║  ██║' \
-        '╚═╝  ╚═╝ ╚══════╝    ╚═╝    ╚══════╝ ╚═╝     ╚═╝ ╚═╝    ╚═╝    ╚═╝  ╚═╝'
+    banner_rows
     printf '%s  %sprograms yubikey otp slots so a touch types a login%s\n\n' "$reset" "$dim" "$reset"
 fi
 
