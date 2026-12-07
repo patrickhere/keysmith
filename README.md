@@ -1,0 +1,68 @@
+<img src="assets/keysmith.svg" width="120" alt="">
+
+# keysmith
+
+programs yubikey otp slots so a touch types a login for you. runs on windows, macOS and linux.
+
+a profile says what each press types. a short tap can type the password, and a long press (about 3 seconds) can type the username, tab, then the password. either one can hit enter at the end or leave a slot alone.
+
+passwords can have placeholders like `Word{vlan}Word!`. keysmith asks for `vlan` when you program a key, so one profile covers every site that follows the same scheme. the values you type for placeholders show on screen, so keep the secret part in the password itself.
+
+## running it
+
+grab the binary for your machine from the releases page and run it from a terminal:
+
+```
+./keysmith-darwin-arm64
+```
+
+on windows, double-click `keysmith-windows-x64.exe` or run it from windows terminal.
+
+keysmith needs ykman (the yubikey manager cli). if it's missing, keysmith offers to install it with winget on windows, homebrew on macOS or pipx on linux, and prints the manual steps when none of those are around.
+
+## what it does
+
+- program one key, every key plugged in, or a stack of keys one after another
+- check which slots are in use, and wipe both slots when a job is done
+- export profiles to an encrypted `.keysmith` file and import them on a teammate's machine
+
+## where things live
+
+profile names, usernames and press settings go in a settings file:
+
+- windows: `%APPDATA%\keysmith\settings.json`
+- macOS: `~/Library/Application Support/keysmith/settings.json`
+- linux: `~/.config/keysmith/settings.json`
+
+passwords never touch that file. they go in the os keychain: credential manager on windows (kept on that machine only), the login keychain on macOS, and the secret service (gnome keyring or kwallet) on linux.
+
+passwords go to ykman on stdin, so they don't show up in the process list.
+
+## sharing profiles
+
+export writes the profiles you pick, passwords included, into one file encrypted with a passphrase (scrypt and aes-256-gcm). send the file one way and the passphrase another, like the file in chat and the passphrase from your password manager. import asks before it replaces a profile you already have.
+
+## limits
+
+- a slot holds 38 characters. the long press counts username, tab and password together
+- the key types like a us keyboard, so a pc on another layout gets the wrong symbols
+- only plain keyboard characters work (letters, numbers, symbols, space)
+- programming a slot overwrites what was there, including the factory yubico otp in slot 1
+- a programmed key is the password. keep it on you and wipe it when you're done
+
+## first run notes
+
+- macOS: the binary isn't signed yet, so gatekeeper blocks it the first time. right-click it in finder and pick open, or run `xattr -d com.apple.quarantine keysmith-darwin-arm64`
+- linux: if keysmith can't see a plugged in key, your user doesn't have access to it yet. the udev rules that ship with your distro's yubikey-manager package fix that
+
+## building
+
+needs bun.
+
+```
+bun install --os="*" --cpu="*"
+bun test
+bun build.ts
+```
+
+the binaries for all four targets land in `dist/`.
