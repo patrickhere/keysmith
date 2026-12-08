@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { buildJob, clearJob, overwriteText, writeJob, type Job, type WriteFailure } from "./job";
 import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./share";
 import { checkKeychain, deletePattern, loadProfiles, readPattern, removeSkippedProfiles, savePattern, saveProfiles, settingsFile, type Profile } from "./store";
-import { checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
+import { checkFit, checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
 import { foundUpdate, readUpdateCache } from "./update";
 import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, parseYkmanMajor, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
@@ -586,7 +586,7 @@ async function doctor() {
   await ui.pause();
 }
 
-async function askPattern(): Promise<string | null> {
+async function askPattern(shape?: { short: PressMode; long: PressMode; username: string }): Promise<string | null> {
   ui.say("put {name} anywhere a value changes per job, like {site} or {room}.", "dim");
   ui.say("keysmith asks for each value when you program a key.", "dim");
   while (true) {
@@ -598,7 +598,7 @@ async function askPattern(): Promise<string | null> {
       ui.say("they didn't match, try again.", "err");
       continue;
     }
-    const problem = checkPattern(a);
+    const problem = checkPattern(a) ?? (shape && checkFit(a, shape.short, shape.long, shape.username));
     if (!problem) return a;
     ui.say(problem, "err");
   }
@@ -614,7 +614,7 @@ async function askUsername(current: string): Promise<string | null> {
   }
 }
 
-async function askShape(base: Omit<Profile, "id" | "name">): Promise<Omit<Profile, "id" | "name"> | null> {
+async function askShape(base: Omit<Profile, "id" | "name">, pattern: string | null): Promise<Omit<Profile, "id" | "name"> | null> {
   while (true) {
     const username = await askUsername(base.username);
     if (username === null) return null;
@@ -624,7 +624,7 @@ async function askShape(base: Omit<Profile, "id" | "name">): Promise<Omit<Profil
     if (long === null) return null;
     const enter = await ui.choose("press enter after typing", currentFirst([{ name: "yes", value: true }, { name: "no", value: false }], base.enter));
     if (enter === null) return null;
-    const problem = checkPresses(short, long, username);
+    const problem = checkPresses(short, long, username) ?? (pattern === null ? null : checkFit(pattern, short, long, username));
     if (!problem) return { username, short, long, enter };
     ui.say(problem, "err");
   }
@@ -646,7 +646,7 @@ async function addProfile() {
   if (!name) return;
   const pattern = await askPattern();
   if (pattern === null) return;
-  const shape = await askShape({ username: "", short: "password", long: "login", enter: true });
+  const shape = await askShape({ username: "", short: "password", long: "login", enter: true }, pattern);
   if (!shape) return;
   const profile: Profile = { id: crypto.randomUUID(), name, ...shape };
   try {
@@ -666,13 +666,14 @@ async function editProfile() {
   if (!old) return;
   const name = await askName(profiles, old.name, old.id);
   if (!name) return;
-  const shape = await askShape(old);
+  const current = await readPattern(old.id).catch(() => null);
+  const shape = await askShape(old, current);
   if (!shape) return;
   const change = await ui.confirm("change the password too?");
   if (change === null) return;
   let pattern: string | null = null;
   if (change) {
-    pattern = await askPattern();
+    pattern = await askPattern(shape);
     if (pattern === null) return;
   }
   // a new password goes in under a new id, so a failed settings write can't leave

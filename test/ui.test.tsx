@@ -588,6 +588,25 @@ test("a press that is left alone doesn't say it presses enter", async () => {
   await finish(flow);
 });
 
+test("a username that leaves no room for the password is refused", async () => {
+  const flow = manageProfiles();
+  await pick("add a profile");
+  await type("profile name", "client a");
+  await type("tab shows what you type", "x".repeat(34));
+  await type("type it again", "x".repeat(34));
+  await type("username (blank for none)", "admin");
+  await pick("short press types");
+  await pick("long press (hold about 3 seconds) types");
+  await pick("press enter after typing");
+  await until("username, tab and password come to 40 characters");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await until("profiles");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await flow;
+});
+
 test("tools reaches doctor and wipe, then returns to the main menu", async () => {
   seed();
   const flow = mainMenu();

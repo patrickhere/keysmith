@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildJob, writeJob, type Job } from "../src/job";
 import { loadProfiles, removeSkippedProfiles, saveProfiles, type Profile } from "../src/store";
-import { checkPattern, checkPresses, fill, isTypeable, placeholders, staticLength } from "../src/text";
+import { checkFit, checkPattern, checkPresses, fill, isTypeable, placeholders, staticLength } from "../src/text";
 import { deleteSlot, enableOtp, findYkman, installPlan, listKeys, otpStatus, parseOtpStatus, parseYkmanMajor, run, slotStatus, YKMAN_TIMEOUT } from "../src/ykman";
 import { device, touch, writeDevices } from "./devices";
 import { fixture } from "./fixtures";
@@ -47,6 +47,13 @@ describe("text", () => {
     expect(checkPresses("none", "none", "")).toContain("at least one");
     expect(checkPresses("password", "login", "")).toContain("needs a username");
     expect(checkPresses("password", "login", "admin")).toBeNull();
+  });
+
+  test("a login press has to fit the username, tab and password in a slot", () => {
+    expect(checkFit("x".repeat(34), "password", "login", "admin")).toContain("40 characters");
+    expect(checkFit("x{a}{b}", "password", "login", "x".repeat(35))).toContain("39 characters");
+    expect(checkFit("x".repeat(32), "password", "login", "admin")).toBeNull();
+    expect(checkFit("x".repeat(38), "password", "none", "admin")).toBeNull();
   });
 });
 

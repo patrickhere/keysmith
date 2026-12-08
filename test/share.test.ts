@@ -35,6 +35,11 @@ test("profiles in an export are validated like local ones", async () => {
   await expect(decryptExport(bad, "correct horse battery")).rejects.toThrow("50 characters");
 });
 
+test("a login press that can't fit its username is refused", async () => {
+  const bad = await encryptExport([{ ...shared[0]!, pattern: "x".repeat(34) }], "correct horse battery");
+  await expect(decryptExport(bad, "correct horse battery")).rejects.toThrow("username, tab and password come to 40 characters");
+});
+
 test("damaged base64 and a short iv are refused before any key work", async () => {
   const parsed = JSON.parse(await encryptExport(shared, "correct horse battery"));
   await expect(decryptExport(JSON.stringify({ ...parsed, data: "not base64!" }), "x")).rejects.toThrow("damaged");

@@ -62,6 +62,13 @@ export function checkPresses(short: PressMode, long: PressMode, username: string
   return null;
 }
 
+export function checkFit(pattern: string, short: PressMode, long: PressMode, username: string): string | null {
+  if (short !== "login" && long !== "login") return null;
+  const len = username.length + 1 + staticLength(pattern) + (pattern.match(PLACEHOLDER)?.length ?? 0);
+  if (len > MAX_SLOT_CHARS) return `username, tab and password come to ${len} characters before any values are filled in. a slot holds ${MAX_SLOT_CHARS}.`;
+  return null;
+}
+
 export function checkValue(value: string): string | null {
   if (!value) return "it needs a value.";
   if (!isTypeable(value)) return "only regular keyboard characters work.";
