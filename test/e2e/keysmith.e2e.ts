@@ -97,7 +97,7 @@ async function exercise(keychain: boolean) {
       await sendAfter("long press: matches");
       await sendAfter("done", enter);
 
-      await sendAfter("what do you want to do", down.repeat(2) + enter);
+      await sendAfter("what do you want to do", down.repeat(3) + enter);
       await sendAfter("remove a profile", down.repeat(2) + enter);
       await sendAfter("remove which profile", enter);
       await sendAfter("remove field profile?", down + enter);
@@ -106,12 +106,12 @@ async function exercise(keychain: boolean) {
       await sendAfter("no profiles yet.");
       terminal.write("\x1b");
     } else {
-      await sendAfter("what do you want to do", down.repeat(5) + enter);
+      await sendAfter("what do you want to do", down.repeat(4) + enter);
       await sendAfter("short press (slot 1): empty");
       await sendAfter("long press (slot 2): empty");
       await sendAfter("done", enter);
     }
-    await sendAfter("what do you want to do", down.repeat(10) + enter);
+    await sendAfter("what do you want to do", down.repeat(7) + enter);
     assert.equal(await proc.exited, 0, "keysmith should exit normally");
   } finally {
     if (proc.exitCode === null) proc.kill();

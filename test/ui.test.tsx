@@ -130,7 +130,7 @@ test("escape redraws the main menu and quit exits it", async () => {
   // a lone escape is only treated as the esc key after a short wait for more bytes
   await Bun.sleep(200);
   expect(await until(menu)).toContain("quit");
-  await pick(menu, 8);
+  await pick(menu, 5);
   await flow;
   expect(await frame()).not.toContain(menu);
 });
@@ -189,7 +189,7 @@ test("first run offers import and add, then programs and verifies both presses o
   expect(tested).not.toContain("Gate1234");
 
   await pick("done");
-  await pick(menu, 8);
+  await pick(menu, 5);
   await flow;
 });
 
@@ -460,6 +460,7 @@ test("doctor reports valid settings and update cache, and leaves keychain and se
   try {
     const flow = mainMenu();
     await pick(menu, 4);
+    await pick("tools");
     const report = await until("done", true);
     expect(report).toContain(`ykman: YubiKey Manager (ykman) version: 5.9.2 at ${wrapper}`);
     expect(report).toContain("keychain: write, read and delete work");
@@ -474,14 +475,50 @@ test("doctor reports valid settings and update cache, and leaves keychain and se
     process.env.KEYSMITH_NO_UPDATE_CHECK = "1";
     await pick("done");
     await pick(menu, 4);
+    await pick("tools");
     await until("update check: turned off");
     await pick("done");
-    await pick(menu, 8);
+    await pick(menu, 5);
     await flow;
   } finally {
     if (disabled === undefined) delete process.env.KEYSMITH_NO_UPDATE_CHECK;
     else process.env.KEYSMITH_NO_UPDATE_CHECK = disabled;
   }
+});
+
+test("tools reaches doctor and wipe, then returns to the main menu", async () => {
+  seed();
+  const flow = mainMenu();
+  await pick(menu, 4);
+  await pick("tools");
+  expect(await until("done", true)).toContain("ykman:");
+  await pick("done");
+  await pick(menu, 4);
+  await pick("tools", 1);
+  await until("which keys");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await until(menu);
+  await pick(menu, 5);
+  await flow;
+});
+
+test("profiles reaches export and import, and back returns to the main menu", async () => {
+  seed();
+  const flow = mainMenu();
+  await pick(menu, 3);
+  await pick("add a profile", 3);
+  await until("pick what goes in the file");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await pick("add a profile", 4);
+  await until("path to the .keysmith file");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await pick("add a profile", 5);
+  await until(menu);
+  await pick(menu, 5);
+  await flow;
 });
 
 test("profile edits preserve the old password or replace it under a fresh ID, and removal clears it", async () => {
@@ -528,7 +565,7 @@ test("cleaning skipped entries preserves the valid profile and its password", as
   writeFileSync(settingsFile(), JSON.stringify({ version: 1, profiles: [profile, null] }));
   const flow = mainMenu();
   expect(await until("skipped 1 invalid profile entry. see profiles.")).not.toContain("import a shared file");
-  await pick(menu, 2);
+  await pick(menu, 3);
   expect(await until("remove skipped entries")).toContain("skipped entry 2: not a profile");
   await pick("remove skipped entries", 3);
   await pick("remove the skipped entries from settings.json?", 1);
@@ -536,7 +573,7 @@ test("cleaning skipped entries preserves the valid profile and its password", as
   expect(loadProfiles()).toEqual({ profiles: [profile], skipped: [] });
   expect(keychain.get(profile.id)).toBe(password);
   input.pressEscape();
-  await pick(menu, 8);
+  await pick(menu, 5);
   await flow;
 });
 
@@ -636,7 +673,7 @@ test("update now is first only when a newer version is known, and no goes back t
   seed();
   const flow = mainMenu();
   expect(await until(menu)).not.toContain("update now");
-  await pick(menu, 8);
+  await pick(menu, 5);
   await flow;
   setFoundUpdate("0.2.0");
   try {

@@ -711,10 +711,13 @@ export async function manageProfiles() {
     const options = [{ name: "add a profile", value: "add" }];
     if (profiles.length) options.push({ name: "edit a profile", value: "edit" }, { name: "remove a profile", value: "remove" });
     if (skipped.length) options.push({ name: "remove skipped entries", value: "clean" });
+    options.push({ name: "export profiles", value: "export" }, { name: "import profiles", value: "import" }, { name: "back", value: "back" });
     const pick = await ui.choose("profiles", options);
     if (pick === "add") await addProfile();
     else if (pick === "edit") await editProfile();
     else if (pick === "remove") await removeProfile();
+    else if (pick === "export") await exportFlow();
+    else if (pick === "import") await importFlow();
     else if (pick === "clean") {
       if (await ui.confirm("remove the skipped entries from settings.json?")) removeSkippedProfiles();
     } else return;
@@ -817,6 +820,17 @@ export async function importFlow() {
   await ui.pause();
 }
 
+async function tools() {
+  ui.screen("tools");
+  const pick = await ui.choose<(() => Promise<void>) | "back">("tools", [
+    { name: "doctor", value: doctor },
+    { name: "wipe", value: wipe },
+    { name: "back", value: "back" },
+  ]);
+  if (pick === null || pick === "back") return;
+  await pick();
+}
+
 export async function mainMenu(): Promise<"update" | void> {
   while (true) {
     let settings;
@@ -842,12 +856,9 @@ export async function mainMenu(): Promise<"update" | void> {
       ] : []),
       { name: "program a key", value: programOne },
       { name: "program multiple keys", value: programMany },
-      { name: "profiles", value: manageProfiles },
       { name: "check keys", value: checkKeys },
-      { name: "doctor", value: doctor },
-      { name: "wipe", value: wipe },
-      { name: "export profiles", value: exportFlow },
-      { name: "import profiles", value: importFlow },
+      { name: "profiles", value: manageProfiles },
+      { name: "tools", value: tools },
       { name: "quit", value: "quit" as const },
     ]);
     if (pick === "quit") return;

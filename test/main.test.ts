@@ -122,7 +122,7 @@ test.each(["manual", "declined", "failed", "not on PATH", "installed"] as const)
       if (screen) {
         try {
           await waitFor(screen, "what do you want to do");
-          for (let i = 0; i < 10; i++) screen.mockInput.pressArrow("down");
+          for (let i = 0; i < 7; i++) screen.mockInput.pressArrow("down");
           screen.mockInput.pressEnter();
         } finally {
           screen.renderer.destroy();
