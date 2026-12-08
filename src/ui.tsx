@@ -120,7 +120,8 @@ function SecretPrompt(props: { p: Extract<Prompt, { kind: "secret" }> }) {
   usePaste((event) => {
     event.preventDefault();
     if (event.metadata?.kind === "binary") return;
-    const value = new TextDecoder().decode(event.bytes);
+    // copying a whole line from notepad brings its line break along
+    const value = new TextDecoder().decode(event.bytes).replace(/[\r\n]+$/, "");
     if (!/\p{Cc}/u.test(value)) setSecret((s) => s + value);
   });
   useKeyboard((key) => {

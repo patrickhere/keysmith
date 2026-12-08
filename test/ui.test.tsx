@@ -602,7 +602,10 @@ test("encrypted export round trips through a file and import can skip or replace
   const open = async (phrase = passphrase) => {
     const flow = importFlow();
     await type("path to the .keysmith file", path);
-    await type("tab shows what you type", phrase);
+    await until("tab shows what you type");
+    // pasted the way notepad copies a whole line
+    await input.pasteBracketedText(`${phrase}\r\n`);
+    input.pressEnter();
     return { flow };
   };
   const wrong = await open("incorrect passphrase");
