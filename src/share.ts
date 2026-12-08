@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "node:crypto";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { deletePattern, loadProfiles, readPattern, savePattern, saveProfiles, type Profile } from "./store";
 import { checkPattern, checkPresses, checkUsername, PRESS_MODES, type PressMode } from "./text";
 
@@ -120,7 +121,9 @@ export async function exportProfiles(profiles: Profile[], passphrase: string, pa
     const { id: _, ...rest } = p;
     shared.push({ ...rest, pattern: await readPattern(p.id) });
   }
-  writeFileSync(path, await encryptExport(shared, passphrase), { mode: 0o600 });
+  const data = await encryptExport(shared, passphrase);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, data, { mode: 0o600 });
 }
 
 export async function readExport(path: string, passphrase: string): Promise<SharedProfile[]> {

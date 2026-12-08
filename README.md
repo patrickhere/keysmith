@@ -69,7 +69,7 @@ passwords go to ykman on stdin, so they don't show up in the process list.
 
 ## sharing profiles
 
-export writes the profiles you pick, passwords included, into one file encrypted with a passphrase (scrypt and aes-256-gcm). send the file one way and the passphrase another, like the file in chat and the passphrase from your password manager. import asks before it replaces a profile you already have.
+export writes the profiles you pick, passwords included, into one file encrypted with a passphrase (scrypt and aes-256-gcm). it suggests a dated file in `Documents/keysmith`, which it creates if needed. send the file one way and the passphrase another, like the file in chat and the passphrase from your password manager. import asks before it replaces a profile you already have.
 
 ## limits
 

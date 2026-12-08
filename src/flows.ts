@@ -741,6 +741,16 @@ async function askNewPassphrase(): Promise<string | null> {
   }
 }
 
+// windows can move documents, usually into onedrive, so ask the registry where it is
+function documentsDir() {
+  if (process.platform === "win32") {
+    const out = Bun.spawnSync(["reg", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", "/v", "Personal"], { env: process.env });
+    const m = out.stdout.toString().match(/REG_(?:EXPAND_)?SZ\s+(.+)/);
+    if (m) return m[1].trim().replace(/%([^%]+)%/g, (all, name) => process.env[name] ?? all);
+  }
+  return join(homedir(), "Documents");
+}
+
 export async function exportFlow() {
   ui.screen("export profiles");
   const { profiles } = loadProfiles();
@@ -763,7 +773,7 @@ export async function exportFlow() {
     ui.say("nothing picked.", "warn");
     return ui.pause();
   }
-  const path = await ui.text("save to", join(homedir(), `keysmith-${dateLabel()}.keysmith`));
+  const path = await ui.text("save to", join(documentsDir(), "keysmith", `keysmith-${dateLabel()}.keysmith`));
   if (!path) return;
   const target = cleanPath(path);
   if (existsSync(target) && !(await ui.confirm(`${target} already exists. overwrite it?`))) return;

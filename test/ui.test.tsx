@@ -579,7 +579,7 @@ test("cleaning skipped entries preserves the valid profile and its password", as
 
 test("encrypted export round trips through a file and import can skip or replace a clash", async () => {
   seed();
-  const path = join(dir, "team profiles.keysmith");
+  const path = join(dir, "new folder", "team profiles.keysmith");
   const exporting = exportFlow();
   await pick("pick what goes in the file", 1);
   await until("export 0 profile(s)");
