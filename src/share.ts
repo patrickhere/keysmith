@@ -42,18 +42,18 @@ export async function encryptExport(profiles: SharedProfile[], passphrase: strin
 }
 
 function checkShared(raw: unknown): SharedProfile {
-  const p = raw as Record<string, unknown>;
-  if (typeof p.name !== "string" || !p.name) throw new Error("a profile in the file has no name.");
-  if (typeof p.username !== "string" || checkUsername(p.username)) throw new Error(`${p.name} has a bad username.`);
+  const p = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  if (typeof p.name !== "string" || !p.name) throw new Error("no name.");
+  if (typeof p.username !== "string" || checkUsername(p.username)) throw new Error("bad username.");
   if (!PRESS_MODES.includes(p.short as PressMode) || !PRESS_MODES.includes(p.long as PressMode)) {
-    throw new Error(`${p.name} has a bad press setting.`);
+    throw new Error("bad press setting.");
   }
-  if (typeof p.enter !== "boolean") throw new Error(`${p.name} has a bad enter setting.`);
+  if (typeof p.enter !== "boolean") throw new Error("bad enter setting.");
   const pacing = p.pacing === undefined ? 0 : p.pacing;
   if (!PACINGS.includes(pacing as Pacing)) throw new Error("bad typing speed.");
-  if (typeof p.pattern !== "string") throw new Error(`${p.name} has no password.`);
+  if (typeof p.pattern !== "string") throw new Error("no password.");
   const problem = checkPattern(p.pattern) ?? checkPresses(p.short as PressMode, p.long as PressMode, p.username) ?? checkFit(p.pattern, p.short as PressMode, p.long as PressMode, p.username);
-  if (problem) throw new Error(`${p.name}: ${problem}`);
+  if (problem) throw new Error(problem);
   return {
     name: p.name,
     username: p.username,
@@ -85,7 +85,7 @@ function parseExport(text: string): any {
   return file;
 }
 
-export async function decryptExport(text: string, passphrase: string): Promise<SharedProfile[]> {
+export async function decryptExport(text: string, passphrase: string, skipped: string[] = []): Promise<SharedProfile[]> {
   const file = parseExport(text);
   const kdf = file.kdf ?? {};
   if (kdf.name !== "scrypt" || kdf.N !== SCRYPT.N || kdf.r !== SCRYPT.r || kdf.p !== SCRYPT.p || file.cipher?.name !== "aes-256-gcm") {
@@ -115,11 +115,20 @@ export async function decryptExport(text: string, passphrase: string): Promise<S
     plain.fill(0);
   }
   if (!Array.isArray(parsed?.profiles)) throw new Error("the export has no profiles in it.");
-  const profiles = parsed.profiles.map(checkShared) as SharedProfile[];
+  const profiles: SharedProfile[] = [];
   const names = new Set<string>();
-  for (const p of profiles) {
-    if (names.has(p.name)) throw new Error(`the export has two profiles named ${p.name}.`);
-    names.add(p.name);
+  for (const [index, raw] of parsed.profiles.entries()) {
+    let profile: SharedProfile;
+    try {
+      profile = checkShared(raw);
+    } catch (e) {
+      const name = (raw as { name?: unknown })?.name;
+      skipped.push(`${typeof name === "string" && name ? name : `profile ${index + 1}`}: ${(e as Error).message}`);
+      continue;
+    }
+    if (names.has(profile.name)) throw new Error(`the export has two profiles named ${profile.name}.`);
+    names.add(profile.name);
+    profiles.push(profile);
   }
   return profiles;
 }
@@ -148,8 +157,8 @@ export function checkExport(path: string) {
   parseExport(readExportText(path));
 }
 
-export async function readExport(path: string, passphrase: string): Promise<SharedProfile[]> {
-  return decryptExport(readExportText(path), passphrase);
+export async function readExport(path: string, passphrase: string, skipped: string[] = []): Promise<SharedProfile[]> {
+  return decryptExport(readExportText(path), passphrase, skipped);
 }
 
 // every password is saved under a fresh id first, and the settings file only points at them

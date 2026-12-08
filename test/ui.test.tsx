@@ -975,6 +975,33 @@ test("import rejects missing and non-keysmith files before asking for a passphra
   await flow;
 });
 
+test("import skips bad profiles and reports when none are valid", async () => {
+  const { id, ...shape } = profile;
+  const good = { ...shape, pattern: password };
+  const bad = { ...good, name: "client b", pattern: "x".repeat(50) };
+  const path = join(dir, "invalid.keysmith");
+  writeFileSync(path, await encryptExport([bad], passphrase));
+  let flow = importFlow();
+  await type("path to the .keysmith file", path);
+  await type("tab shows what you type", passphrase);
+  expect(await until("nothing to import.")).toContain("skipped client b:");
+  expect(await frame()).not.toContain("import 0 profile(s)?");
+  await finish(flow);
+  expect(loadProfiles().profiles).toEqual([]);
+  expect(keychain.size).toBe(0);
+
+  writeFileSync(path, await encryptExport([good, bad], passphrase));
+  flow = importFlow();
+  await type("path to the .keysmith file", path);
+  await type("tab shows what you type", passphrase);
+  expect(await until("the file has 1 profile(s):")).toContain("skipped client b:");
+  await pick("import 1 profile(s)?");
+  await until("added: client a");
+  await finish(flow);
+  expect(loadProfiles().profiles).toEqual([{ ...profile, id: expect.any(String) }]);
+  expect([...keychain.values()]).toEqual([password]);
+}, 20000);
+
 test("duplicate names in an encrypted file are rejected before changing settings or the keychain", async () => {
   seed();
   const { id, ...shape } = profile;

@@ -906,16 +906,22 @@ export async function importFlow() {
     }
   }
   let incoming;
+  const rejected: string[] = [];
   while (true) {
     const passphrase = await ui.secret("passphrase");
     if (passphrase === null) return;
     try {
-      incoming = await ui.busy("decrypting", () => readExport(source, passphrase));
+      incoming = await ui.busy("decrypting", () => readExport(source, passphrase, rejected));
       break;
     } catch (e) {
       ui.say((e as Error).message, "err");
       if ((e as Error).message !== WRONG_PASSPHRASE) return ui.pause();
     }
+  }
+  for (const reason of rejected) ui.say(`skipped ${reason}`, "warn");
+  if (!incoming.length) {
+    ui.say("nothing to import.", "warn");
+    return ui.pause();
   }
   ui.say(`the file has ${incoming.length} profile(s):`);
   for (const s of incoming) describe({ ...s, id: "" });

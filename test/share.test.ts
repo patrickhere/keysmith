@@ -30,14 +30,32 @@ test("absurd scrypt settings are refused instead of eating memory", async () => 
   await expect(decryptExport(JSON.stringify(parsed), "correct horse battery")).rejects.toThrow("doesn't accept");
 });
 
-test("profiles in an export are validated like local ones", async () => {
-  const bad = await encryptExport([{ ...shared[0]!, pattern: "x".repeat(50) }], "correct horse battery");
-  await expect(decryptExport(bad, "correct horse battery")).rejects.toThrow("50 characters");
+test("bad profiles are skipped with reasons and the rest import", async () => {
+  const file = await encryptExport([
+    shared[0]!,
+    { ...shared[0]!, name: "client b", pattern: "x".repeat(50) },
+    { ...shared[0]!, name: "client c", pattern: "bad\npassword" },
+  ], "correct horse battery");
+  const skipped: string[] = [];
+  expect(await decryptExport(file, "correct horse battery", skipped)).toEqual(shared);
+  expect(skipped).toEqual([
+    expect.stringMatching(/^client b: .*50 characters/),
+    expect.stringMatching(/^client c: only regular keyboard characters/),
+  ]);
 });
 
-test("a login press that can't fit its username is refused", async () => {
+test("an export with only bad profiles returns nothing to import", async () => {
+  const bad = await encryptExport([{ ...shared[0]!, pattern: "x".repeat(50) }], "correct horse battery");
+  const skipped: string[] = [];
+  expect(await decryptExport(bad, "correct horse battery", skipped)).toEqual([]);
+  expect(skipped).toEqual([expect.stringMatching(/^client a: .*50 characters/)]);
+});
+
+test("a login press that can't fit its username is skipped", async () => {
   const bad = await encryptExport([{ ...shared[0]!, pattern: "x".repeat(34) }], "correct horse battery");
-  await expect(decryptExport(bad, "correct horse battery")).rejects.toThrow("username, tab and password come to 40 characters");
+  const skipped: string[] = [];
+  expect(await decryptExport(bad, "correct horse battery", skipped)).toEqual([]);
+  expect(skipped).toEqual(["client a: username, tab and password come to 40 characters before any values are filled in. a slot holds 38."]);
 });
 
 test("damaged base64 and a short iv are refused before any key work", async () => {
@@ -51,12 +69,14 @@ test("two profiles with the same name are refused", async () => {
   await expect(decryptExport(file, "correct horse battery")).rejects.toThrow("two profiles named client a");
 });
 
-test("an export from before typing speed existed imports with 0, and a bad speed is refused", async () => {
+test("an export from before typing speed existed imports with 0, and a bad speed is skipped", async () => {
   const { pacing: _, ...old } = shared[0]!;
   const file = await encryptExport([old as SharedProfile], "correct horse battery");
   expect(await decryptExport(file, "correct horse battery")).toEqual(shared);
   const bad = await encryptExport([{ ...shared[0]!, pacing: 30 as 0 }], "correct horse battery");
-  await expect(decryptExport(bad, "correct horse battery")).rejects.toThrow("bad typing speed.");
+  const skipped: string[] = [];
+  expect(await decryptExport(bad, "correct horse battery", skipped)).toEqual([]);
+  expect(skipped).toEqual([`${shared[0]!.name}: bad typing speed.`]);
 });
 
 test("typing speed survives an export round trip", async () => {
