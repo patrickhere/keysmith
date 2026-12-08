@@ -297,12 +297,18 @@ test("all mode distinguishes empty, programmed, OTP off and unsupported keys", a
   expect(touch("222", 2)).toBe("old\r");
 });
 
-async function startSwap() {
+async function startSwap(overwriteAll = false, plugged = false) {
   seed();
+  if (!plugged) writeDevices([]);
   const flow = programMany(20);
   await pick("how", 1);
   await pick("which profile");
-  await until("plug in the next key. esc finishes.");
+  await pick("overwrite it without asking?", overwriteAll ? 1 : 0);
+  if (!plugged) {
+    await until("plug in the next key. esc finishes.");
+    while (!existsSync(join(dir, "calls.log"))) await Bun.sleep(10);
+    await Bun.sleep(100);
+  }
   return { flow };
 }
 
@@ -367,6 +373,92 @@ test("swap mode asks before an overwrite and says untargetable situations once",
   await Bun.sleep(200);
   await until("programmed: 1");
   await finish(flow);
+});
+
+test("swap mode overwrites programmed slots without asking when told to once", async () => {
+  const { flow } = await startSwap(true);
+  writeDevices([device("333", { slots: { 1: oldProgram, 2: null } })]);
+  expect(await until("test the key now?")).not.toContain("overwrite it?");
+  await pick("test the key now?", 1);
+  await until("serial 333 done, unplug it.");
+  expect(touch("333", 1)).toBe(password);
+  writeDevices([device("333", { plugged: false }), device("444", { slots: { 1: oldProgram, 2: oldProgram } })]);
+  expect(await until("test the key now?")).not.toContain("overwrite it?");
+  await pick("test the key now?", 1);
+  await until("serial 444 done, unplug it.");
+  expect(touch("444", 1)).toBe(password);
+  input.pressEscape();
+  await Bun.sleep(200);
+  await until("programmed: 2");
+  await finish(flow);
+});
+
+test("swap mode still asks per key when the up-front answer is no", async () => {
+  const { flow } = await startSwap(false);
+  writeDevices([device("333", { slots: { 1: oldProgram, 2: null } })]);
+  await until("serial 333 already has something on it. overwrite it?");
+  await pick("serial 333 already has something on it. overwrite it?");
+  await until("serial 333. esc finishes.");
+  expect(touch("333", 1)).toBe("old\r");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await until("programmed: 0");
+  await finish(flow);
+});
+
+test("escape on the up-front swap question cancels swap mode", async () => {
+  seed();
+  const flow = programMany(20);
+  await pick("how", 1);
+  await pick("which profile");
+  await until("overwrite it without asking?");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await flow;
+});
+
+test("swap mode asks about a key that was already plugged in and leaves it alone on no", async () => {
+  writeDevices([device("111")]);
+  const { flow } = await startSwap(false, true);
+  await until("serial 111 is already plugged in. write it too?");
+  await pick("is already plugged in. write it too?");
+  await until("serial 111. esc finishes.");
+  expect(touch("111", 1)).toBe("");
+  writeDevices([device("111", { plugged: false }), device("222")]);
+  await pick("test the key now?", 1);
+  await until("serial 222 done, unplug it.");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await until("programmed: 1");
+  await finish(flow);
+  expect(written()).toEqual(["222"]);
+});
+
+test("swap mode writes an already plugged in key on yes", async () => {
+  writeDevices([device("111")]);
+  const { flow } = await startSwap(false, true);
+  await pick("is already plugged in. write it too?", 1);
+  await pick("test the key now?", 1);
+  await until("serial 111 done, unplug it.");
+  expect(touch("111", 1)).toBe(password);
+  input.pressEscape();
+  await Bun.sleep(200);
+  await until("programmed: 1");
+  await finish(flow);
+});
+
+test("swap mode still asks about a key that was plugged in next to another one at the start", async () => {
+  writeDevices([device("111"), device("222")]);
+  const { flow } = await startSwap(false, true);
+  await until("2 keys are plugged in. unplug all but one.");
+  writeDevices([device("111", { plugged: false }), device("222")]);
+  await pick("serial 222 is already plugged in. write it too?");
+  await until("serial 222. esc finishes.");
+  expect(touch("222", 1)).toBe("");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await finish(flow);
+  expect(written()).toEqual([]);
 });
 
 async function startKeyTest() {

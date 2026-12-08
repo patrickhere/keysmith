@@ -348,12 +348,12 @@ export async function programOne() {
   await ui.pause();
 }
 
-async function swapWrite(job: Job, key: Key, done: Map<string, string>, failed: Map<string, { label: string; err: string }>) {
+async function swapWrite(job: Job, key: Key, done: Map<string, string>, failed: Map<string, { label: string; err: string }>, overwriteAll: boolean) {
   const label = keyLabel(key);
   const states = await readSlots(job, key);
-  if (hasTargetState(job, states, "programmed")) {
+  if (!overwriteAll && hasTargetState(job, states, "programmed")) {
     if (!(await ui.confirm(`${label} already has something on it. overwrite it?`))) return false;
-  } else if (hasTargetState(job, states, "unknown")) {
+  } else if (!overwriteAll && hasTargetState(job, states, "unknown")) {
     if (!(await ui.confirm(`overwrite ${overwriteText(job, states)} on ${label}?`))) return false;
   }
   const err = await writeWithRecovery(job, key, states);
@@ -412,18 +412,25 @@ export async function programMany(pollMs = 1000) {
     } else {
       stickyOtp = true;
       ui.say(`keysmith checks ${overwriteText(job)} on each key before writing.`);
+      const overwriteAll = await ui.confirm(`if a key already has something on ${overwriteText(job)}, overwrite it without asking?`);
+      if (overwriteAll === null) return;
       let last = "";
+      let polled = false;
+      const early = new Set<string>();
       const note = (text: string, tone: "warn" | "err") => {
         if (text !== last) ui.say(text, tone);
         last = text;
       };
       const look = async (): Promise<Key | undefined> => {
+        const first = !polled;
+        polled = true;
         let found;
         try {
           found = await listKeys();
         } catch (e) {
           return void note((e as Error).message, "err");
         }
+        if (first) for (const k of found.keys) early.add(k.serial);
         if (found.denied) return void note(deniedKeys(found.denied), "err");
         if (found.total === 0) return void (last = "");
         if (found.total > 1) return void note(`${found.total} keys are plugged in. unplug all but one.`, "err");
@@ -440,9 +447,11 @@ export async function programMany(pollMs = 1000) {
         if (!key) break;
         last = "";
         const label = keyLabel(key);
+        const preplugged = early.delete(key.serial);
+        const skip = preplugged && !done.has(key.serial) && !(await ui.confirm(`${label} is already plugged in. write it too?`));
         if (done.has(key.serial)) {
           ui.say(`${label} is already done. swap in the next one.`, "warn");
-        } else if (await swapWrite(job, key, done, failed)) {
+        } else if (!skip && await swapWrite(job, key, done, failed, overwriteAll)) {
           if (process.stdout.isTTY) process.stdout.write("\x07");
           ui.say(`${label} done, unplug it.`, "ok");
         }
