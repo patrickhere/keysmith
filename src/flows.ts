@@ -637,10 +637,22 @@ async function askShape(base: Omit<Profile, "id" | "name">, pattern: string | nu
   }
 }
 
+async function askPath(label: string, current?: string): Promise<string | null> {
+  while (true) {
+    const path = await ui.text(label, current);
+    if (path === null || cleanPath(path)) return path;
+    ui.say("it can't be empty.", "err");
+  }
+}
+
 async function askName(profiles: Profile[], current = "", selfId = ""): Promise<string | null> {
   while (true) {
     const name = await ui.text("profile name (shown in lists, not secret)", current);
-    if (!name) return null;
+    if (name === null) return null;
+    if (!name) {
+      ui.say("it can't be empty.", "err");
+      continue;
+    }
     if (!profiles.some((p) => p.name === name && p.id !== selfId)) return name;
     ui.say("that name is already used.", "err");
   }
@@ -793,8 +805,8 @@ export async function exportFlow() {
     ui.say("nothing picked.", "warn");
     return ui.pause();
   }
-  const path = await ui.text("save to", join(documentsDir(), "keysmith", `keysmith-${dateLabel()}.keysmith`));
-  if (!path) return;
+  const path = await askPath("save to", join(documentsDir(), "keysmith", `keysmith-${dateLabel()}.keysmith`));
+  if (path === null) return;
   const target = cleanPath(path);
   if (existsSync(target) && !(await ui.confirm(`${target} already exists. overwrite it?`))) return;
   const passphrase = await askNewPassphrase();
@@ -811,8 +823,8 @@ export async function exportFlow() {
 
 export async function importFlow() {
   ui.screen("import profiles");
-  const path = await ui.text("path to the .keysmith file (you can drag it in)");
-  if (!path) return;
+  const path = await askPath("path to the .keysmith file (you can drag it in)");
+  if (path === null) return;
   const source = cleanPath(path);
   const passphrase = await ui.secret("passphrase");
   if (passphrase === null) return;

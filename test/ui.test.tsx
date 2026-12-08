@@ -601,6 +601,27 @@ test("a press that is left alone doesn't say it presses enter", async () => {
   await finish(flow);
 });
 
+test("an empty name or path asks again, and escape still cancels", async () => {
+  const importing = importFlow();
+  await type("path to the .keysmith file", "");
+  await until("it can't be empty.");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await importing;
+  const flow = manageProfiles();
+  await pick("add a profile");
+  await type("profile name", "");
+  await until("it can't be empty.");
+  await type("profile name", "client a");
+  await until("tab shows what you type");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await until("profiles");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await flow;
+});
+
 test("a username that leaves no room for the password is refused", async () => {
   const flow = manageProfiles();
   await pick("add a profile");
