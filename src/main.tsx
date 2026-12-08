@@ -4,7 +4,7 @@ import { render } from "@opentui/solid";
 import { doctorLines, mainMenu } from "./flows";
 import { purgeSettings } from "./store";
 import { App, ui } from "./ui";
-import { checkForUpdate, foundUpdate, type Launch, launchUpdate, setFoundUpdate, updateNotice } from "./update";
+import { checkForUpdate, cleanOldExe, foundUpdate, type Install, installUpdate, type Relaunch, relaunch as relaunchExe, setFoundUpdate, updateNotice } from "./update";
 import { findYkman, installPlan, parseYkmanMajor, useYkman, version } from "./ykman";
 
 // runs before the tui starts so installers get a normal terminal for their own prompts
@@ -66,7 +66,8 @@ environment:
   KEYSMITH_HOME             folder for keysmith's settings instead of the default
   KEYSMITH_YKMAN            path to the ykman to use instead of the one on PATH`;
 
-export async function main(args = process.argv, createRenderer = createCliRenderer, launch: Launch = launchUpdate): Promise<number> {
+export async function main(args = process.argv, createRenderer = createCliRenderer, relaunch: Relaunch = relaunchExe, install: Install = installUpdate): Promise<number> {
+  cleanOldExe();
   const runningVersion = process.env.KEYSMITH_VERSION ?? "dev";
   if (args.includes("--version")) {
     console.log(`keysmith ${runningVersion}`);
@@ -98,22 +99,28 @@ export async function main(args = process.argv, createRenderer = createCliRender
   let updateVersion: string | null = null;
   try {
     await render(App, renderer);
-    const check = checkForUpdate(runningVersion).then((latest) => {
+    // the exe that just replaced itself already knows it's current
+    const check = (process.env.KEYSMITH_JUST_UPDATED ? Promise.resolve(null) : checkForUpdate(runningVersion)).then((latest) => {
       if (!latest) return;
       setFoundUpdate(latest);
       ui.notice(updateNotice(latest));
     }).catch(() => {});
     // a cached answer lands in time for the first menu, a slow fetch only shows up as the notice
     await Promise.race([check, Bun.sleep(500)]);
-    picked = await Promise.race([mainMenu(), closed]);
+    picked = await Promise.race([mainMenu(install), closed]);
     updateVersion = foundUpdate();
   } finally {
     renderer.destroy();
     setFoundUpdate(null);
   }
   if (picked === "update" && updateVersion) {
-    if (process.platform === "win32") console.log("opening the installer in a new window.");
-    return launch(updateVersion);
+    console.log(`updated to ${updateVersion}.`);
+    try {
+      return await relaunch(process.execPath, args.slice(2), updateVersion);
+    } catch {
+      console.log(`updated to ${updateVersion}, but it didn't restart. open keysmith again.`);
+      return 1;
+    }
   }
   return 0;
 }

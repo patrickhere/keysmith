@@ -109,6 +109,9 @@ export const ui = {
       setPrompt(null);
     }
   },
+  relabel(label: string) {
+    if (prompt()?.kind === "busy") setPrompt({ kind: "busy", label });
+  },
 };
 
 function TextPrompt(props: { p: Extract<Prompt, { kind: "text" }> }) {

@@ -6,7 +6,7 @@ import { checkExport, exportProfiles, importProfiles, MIN_PASSPHRASE, readExport
 import { checkKeychain, deletePattern, loadProfiles, readPattern, removeSkippedProfiles, savePattern, saveProfiles, settingsFile, type Profile } from "./store";
 import { checkFit, checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
-import { foundUpdate, readUpdateCache, updateFound } from "./update";
+import { foundUpdate, type Install, installUpdate, readUpdateCache, Refused, updateFound } from "./update";
 import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, parseYkmanMajor, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
 
 const PRESS_CHOICES = [
@@ -912,7 +912,7 @@ async function tools() {
   await pick();
 }
 
-export async function mainMenu(): Promise<"update" | void> {
+export async function mainMenu(install: Install = installUpdate): Promise<"update" | void> {
   while (true) {
     let settings;
     try {
@@ -945,7 +945,17 @@ export async function mainMenu(): Promise<"update" | void> {
     if (pick === "quit") return;
     if (pick === null) continue;
     if (pick === "update") {
-      if (await ui.confirm(`keysmith will close and install ${newer}. your profiles stay. continue?`)) return "update";
+      if (await ui.confirm(`keysmith will download ${newer} and restart. your profiles stay. continue?`)) {
+        try {
+          const label = `downloading keysmith ${newer}`;
+          await ui.busy(label, () => install(newer!, (percent) => ui.relabel(`${label} (${percent}%)`)));
+          return "update";
+        } catch (e) {
+          if (e instanceof Refused) ui.say(e.message, "warn");
+          else ui.say(`update failed: ${(e as Error).message}. your current version still works.`, "err");
+          await ui.pause();
+        }
+      }
       continue;
     }
     try {

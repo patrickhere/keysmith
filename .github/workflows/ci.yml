@@ -57,7 +57,7 @@ jobs:
       - if: runner.os != 'Linux'
         run: bun test/e2e/keysmith.e2e.ts
       - if: runner.os == 'Windows'
-        run: bun test/e2e/detached.ts
+        run: bun test/e2e/self-update.ts
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update

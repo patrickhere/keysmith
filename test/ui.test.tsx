@@ -922,11 +922,11 @@ test("update now is first only when a newer version is known, and no goes back t
   await flow;
   setFoundUpdate("0.2.0");
   try {
-    const again = mainMenu();
+    const again = mainMenu(async () => {});
     const shown = await until("update now (0.2.0)");
     expect(shown.indexOf("update now (0.2.0)")).toBeLessThan(shown.indexOf("program a key"));
     await pick(menu);
-    await until("keysmith will close and install 0.2.0. your profiles stay. continue?");
+    await until("keysmith will download 0.2.0 and restart. your profiles stay. continue?");
     await pick("continue?");
     expect(await until("update now (0.2.0)")).toContain(menu);
     await pick(menu);

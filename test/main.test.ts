@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { createTestRenderer } from "@opentui/core/testing";
 import { main } from "../src/main";
 import { ui } from "../src/ui";
-import { updateArgv } from "../src/update";
 import { fixture } from "./fixtures";
 
 const { close, dir, home, reset, restoreEnv, wrapper } = fixture();
@@ -220,45 +219,98 @@ test("startup shows a cached release, and renderer destruction ends the menu wai
   expect(await flow).toBe(0);
 });
 
-test.each(["win32", "linux"] as const)("update now closes the renderer, then launches the installer on %s", async (platform) => {
+async function pickUpdate(screen: Awaited<ReturnType<typeof createTestRenderer>>) {
+  await waitFor(screen, "update now (0.2.0)");
+  screen.mockInput.pressEnter();
+  await waitFor(screen, "continue?");
+  screen.mockInput.pressEnter();
+  await waitFor(screen, "what do you want to do");
+  screen.mockInput.pressEnter();
+  await waitFor(screen, "continue?");
+  screen.mockInput.pressArrow("down");
+  screen.mockInput.pressEnter();
+}
+
+test("update now installs, closes the renderer, then relaunches with the exit code", async () => {
   delete process.env.KEYSMITH_NO_UPDATE_CHECK;
   writeFileSync(join(home, "update-check.json"), JSON.stringify({ checkedAt: Date.now(), latest: "0.2.0" }));
-  const original = Object.getOwnPropertyDescriptor(process, "platform")!;
-  Object.defineProperty(process, "platform", { value: platform });
   const log = spyOn(console, "log").mockImplementation(() => {});
   const screen = await createTestRenderer({ width: 120, height: 40 });
-  let opened = false;
-  const calls: { version: string; destroyed: boolean }[] = [];
-  const flow = main([], async () => screen.renderer, async (version) => {
-    calls.push({ version, destroyed: screen.renderer.isDestroyed });
+  const steps: string[] = [];
+  const flow = main(["bun", "keysmith", "--doctor-not"], async () => screen.renderer, async (exe, args, version) => {
+    steps.push(`relaunch ${exe} ${args.join(",")} ${version} destroyed=${screen.renderer.isDestroyed}`);
     return 7;
+  }, async (version, progress) => {
+    steps.push(`install ${version}`);
+    progress(50);
   });
   try {
-    await waitFor(screen, "update now (0.2.0)");
-    screen.mockInput.pressEnter();
-    await waitFor(screen, "continue?");
-    screen.mockInput.pressEnter();
-    await waitFor(screen, "what do you want to do");
-    expect(calls).toHaveLength(0);
-    screen.mockInput.pressEnter();
-    await waitFor(screen, "continue?");
-    screen.mockInput.pressArrow("down");
-    screen.mockInput.pressEnter();
+    await pickUpdate(screen);
     expect(await flow).toBe(7);
-    opened = log.mock.calls.some(([line]) => line === "opening the installer in a new window.");
+    expect(log.mock.calls.some(([line]) => line === "updated to 0.2.0.")).toBe(true);
   } finally {
     screen.renderer.destroy();
     ui.notice("");
-    Object.defineProperty(process, "platform", original);
     log.mockRestore();
   }
-  expect(calls).toHaveLength(1);
-  expect(calls[0]!.destroyed).toBe(true);
-  expect(calls[0]!.version).toBe("0.2.0");
-  const argv = updateArgv("0.2.0", platform);
-  const script = platform === "win32" ? Buffer.from(argv.at(-1)!, "base64").toString("utf16le") : argv.join(" ");
-  expect(script).toContain("keysmith.hartforge.dev/install");
-  expect(opened).toBe(platform === "win32");
+  expect(steps).toEqual(["install 0.2.0", `relaunch ${process.execPath} --doctor-not 0.2.0 destroyed=true`]);
+});
+
+test("a relaunch that can't start prints a plain message instead of a stack trace", async () => {
+  delete process.env.KEYSMITH_NO_UPDATE_CHECK;
+  writeFileSync(join(home, "update-check.json"), JSON.stringify({ checkedAt: Date.now(), latest: "0.2.0" }));
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const screen = await createTestRenderer({ width: 120, height: 40 });
+  const flow = main([], async () => screen.renderer, async () => {
+    throw new Error("spawn failed");
+  }, async () => {});
+  try {
+    await pickUpdate(screen);
+    expect(await flow).toBe(1);
+    expect(log.mock.calls.some(([line]) => line === "updated to 0.2.0, but it didn't restart. open keysmith again.")).toBe(true);
+  } finally {
+    screen.renderer.destroy();
+    ui.notice("");
+    log.mockRestore();
+  }
+});
+
+test("a failed update says so and returns to the menu", async () => {
+  delete process.env.KEYSMITH_NO_UPDATE_CHECK;
+  writeFileSync(join(home, "update-check.json"), JSON.stringify({ checkedAt: Date.now(), latest: "0.2.0" }));
+  const screen = await createTestRenderer({ width: 120, height: 40 });
+  let relaunched = false;
+  const flow = main([], async () => screen.renderer, async () => ((relaunched = true), 0), async () => {
+    throw new Error("download returned 404");
+  });
+  try {
+    await pickUpdate(screen);
+    await waitFor(screen, "update failed: download returned 404. your current version still works.");
+    screen.mockInput.pressEnter();
+    await waitFor(screen, "update now (0.2.0)");
+  } finally {
+    screen.renderer.destroy();
+    ui.notice("");
+  }
+  expect(await flow).toBe(0);
+  expect(relaunched).toBe(false);
+});
+
+test("the start after an update skips the update check", async () => {
+  delete process.env.KEYSMITH_NO_UPDATE_CHECK;
+  process.env.KEYSMITH_JUST_UPDATED = "0.2.0";
+  writeFileSync(join(home, "update-check.json"), JSON.stringify({ checkedAt: Date.now(), latest: "0.3.0" }));
+  const screen = await createTestRenderer({ width: 120, height: 40 });
+  const flow = main([], async () => screen.renderer);
+  try {
+    await waitFor(screen, "what do you want to do");
+    expect(screen.captureCharFrame()).not.toContain("update now");
+  } finally {
+    delete process.env.KEYSMITH_JUST_UPDATED;
+    screen.renderer.destroy();
+    ui.notice("");
+  }
+  expect(await flow).toBe(0);
 });
 
 test.each(["--help", "-h"])("%s prints usage without starting anything", async (flag) => {

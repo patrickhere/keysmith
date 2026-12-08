@@ -1,6 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join, posix, win32 } from "node:path";
+import { readdirSync, rmSync } from "node:fs";
+import { chmod, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { settingsDir } from "./store";
 
 const HOUR = 60 * 60 * 1000;
@@ -105,68 +105,141 @@ export function updateNotice(version: string, platform = process.platform): stri
   return `keysmith ${version} is out. pick "update now" in the menu, or close keysmith and run: ${installCommand(platform)}`;
 }
 
-const FAILED = "update failed. your old keysmith is still installed.";
+const ASSETS: Record<string, string> = {
+  "win32-x64": "keysmith-windows-x64.exe",
+  "darwin-arm64": "keysmith-darwin-arm64",
+  "darwin-x64": "keysmith-darwin-x64",
+  "linux-x64": "keysmith-linux-x64",
+};
+const RELEASE_URL = "https://github.com/patrickhere/keysmith/releases/download";
+const UNINSTALL_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\keysmith";
 
-// the installer puts the new binary in KEYSMITH_INSTALL_DIR, so aim it at the running one
-function installDir(exe: string, platform: string): string | null {
-  const { basename, dirname } = platform === "win32" ? win32 : posix;
-  return /^keysmith(\.exe)?$/i.test(basename(exe)) ? dirname(exe) : null;
+// a problem the user can only fix by hand, already worded for the screen
+export class Refused extends Error {}
+
+type Apply = {
+  exe?: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  request?: Fetch;
+  move?: typeof rename;
+  run?: (file: string) => Promise<string>;
+};
+export type Install = (version: string, progress: (percent: number) => void) => Promise<void>;
+export type Relaunch = (exe: string, args: string[], version: string) => Promise<number>;
+
+async function download(url: string, file: string, request: Fetch, progress: (percent: number) => void) {
+  const response = await request(url, { headers: { "User-Agent": "keysmith" }, signal: AbortSignal.timeout(10 * 60 * 1000) });
+  if (response.status !== 200 || !response.body) throw new Error(`download returned ${response.status}`);
+  const total = Number(response.headers.get("content-length"));
+  const out = await open(file, "w", 0o755);
+  let got = 0;
+  try {
+    for await (const chunk of response.body) {
+      await out.write(chunk);
+      got += chunk.length;
+      if (total > 0) progress(Math.min(100, Math.floor((got * 100) / total)));
+    }
+  } finally {
+    await out.close();
+  }
 }
 
-const psLiteral = (text: string) => `'${text.replace(/['\u2018\u2019\u201a\u201b]/g, (c) => c + c)}'`;
+async function sha256(file: string): Promise<string> {
+  const hash = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(file).stream()) hash.update(chunk);
+  return hash.digest("hex");
+}
 
-export function updateArgv(version: string, platform = process.platform, exe = process.execPath): string[] {
+async function versionOf(file: string): Promise<string> {
+  const child = Bun.spawn([file, "--version"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: process.env, timeout: 15000 });
+  const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  if (code !== 0) throw new Error(`exit ${code}`);
+  return out.trim();
+}
+
+async function expectedHash(version: string, asset: string, request: Fetch): Promise<string> {
+  const response = await request(`${RELEASE_URL}/v${version}/SHA256SUMS`, { headers: { "User-Agent": "keysmith" }, signal: AbortSignal.timeout(15000) });
+  if (response.status !== 200) throw new Error(`checksums returned ${response.status}`);
+  for (const line of (await response.text()).split(/\r?\n/)) {
+    const match = /^([0-9a-f]{64}) [ *](.+)$/i.exec(line.trim());
+    if (match?.[2] === asset) return match[1]!.toLowerCase();
+  }
+  throw new Error(`no checksum listed for ${asset}`);
+}
+
+// windows lets a running exe be renamed but not overwritten, so the old one moves aside and is deleted on a later start
+async function swap(exe: string, next: string, platform: NodeJS.Platform, move: typeof rename) {
+  if (platform !== "win32") return move(next, exe);
+  const old = join(dirname(exe), "keysmith.old.exe");
+  await rm(old, { force: true });
+  await move(exe, old);
+  try {
+    await move(next, exe);
+  } catch (e) {
+    await move(old, exe).catch(() => {});
+    throw e;
+  }
+}
+
+async function markInstalled(version: string) {
+  const quiet = { stdout: "ignore", stderr: "ignore" } as const;
+  if ((await Bun.spawn(["reg", "query", UNINSTALL_KEY], quiet).exited) !== 0) return;
+  await Bun.spawn(["reg", "add", UNINSTALL_KEY, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", version, "/f"], quiet).exited;
+}
+
+export async function installUpdate(version: string, progress: (percent: number) => void = () => {}, options: Apply = {}): Promise<void> {
+  const { exe = process.execPath, platform = process.platform, arch = process.arch, request = fetch, move = rename, run = versionOf } = options;
   if (!parseVersion(version)) throw new Error("invalid update version");
-  if (platform !== "win32") {
-    const script = `${installCommand(platform)}; [ "$("$KEYSMITH_EXE" --version 2>/dev/null)" = "keysmith \${KEYSMITH_VERSION#v}" ] && exec "$KEYSMITH_EXE"; echo '${FAILED}'; exit 1`;
-    return ["sh", "-c", script];
+  const asset = ASSETS[`${platform}-${arch}`];
+  if (!asset) throw new Refused(`update now isn't available on ${platform} ${arch}. run: ${installCommand(platform)}`);
+  if (!/^keysmith(\.exe)?$/i.test(basename(exe))) {
+    throw new Refused(`this copy can't replace itself. download ${version} from github or run: ${installCommand(platform)}`);
   }
-  const script = windowsUpdateScript(version, exe);
-  // cmd.exe reparses the command line, so the script travels encoded rather than quoted
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  return ["cmd.exe", "/c", "start", "keysmith update", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded];
-}
-
-export function windowsUpdateScript(version: string, exe = process.execPath): string {
-  if (/[\r\n\0]/.test(exe)) throw new Error("invalid executable path");
-  const dir = installDir(exe, "win32");
-  return [
-    `$env:KEYSMITH_VERSION='v${version}'`,
-    ...(dir ? [`$env:KEYSMITH_INSTALL_DIR=${psLiteral(dir)}`] : []),
-    "$dir = if ($env:KEYSMITH_INSTALL_DIR) { $env:KEYSMITH_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'keysmith' }",
-    "$exe = Join-Path $dir 'keysmith.exe'",
-    "Start-Sleep -Seconds 2",
-    `try { powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '${installCommand("win32")}' } catch {}`,
-    "$got = try { (& $exe --version | Out-String).Trim() } catch { '' }",
-    `if ($got -eq 'keysmith ${version}') { & $exe } else { Write-Host '${FAILED}'; Read-Host 'press enter to close' }`,
-  ].join("; ");
-}
-
-// a hand-downloaded binary isn't replaced in place, the installer uses its default folder
-function installedExe(exe: string, platform: string): string {
-  if (installDir(exe, platform)) return exe;
-  return join(process.env.KEYSMITH_INSTALL_DIR || join(homedir(), ".local", "bin"), "keysmith");
-}
-
-export type Launch = (version: string) => Promise<number>;
-
-// without detached, windows kills the updater as soon as keysmith exits
-export function startDetached(argv: string[]) {
-  Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }).unref();
-}
-
-export const launchUpdate: Launch = async (version) => {
-  const exe = process.execPath;
-  const dir = installDir(exe, process.platform);
-  const argv = updateArgv(version, process.platform, exe);
-  if (process.platform === "win32") {
-    startDetached(argv);
-    return 0;
+  const next = `${exe}.${crypto.randomUUID()}.new`;
+  try {
+    const wanted = await expectedHash(version, asset, request);
+    await download(`${RELEASE_URL}/v${version}/${asset}`, next, request, progress);
+    if (wanted !== (await sha256(next))) throw new Error("the download doesn't match its checksum");
+    await chmod(next, 0o755);
+    if ((await run(next).catch(() => "")) !== `keysmith ${version}`) throw new Error("the new version didn't start on this machine");
+    await swap(exe, next, platform, move);
+  } catch (e) {
+    await rm(next, { force: true }).catch(() => {});
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM" || code === "EBUSY") {
+      throw new Error(`couldn't replace keysmith in ${dirname(exe)}. close other keysmith windows and try again`);
+    }
+    throw e;
   }
-  return Bun.spawn(argv, {
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-    env: { ...process.env, KEYSMITH_VERSION: `v${version}`, KEYSMITH_EXE: installedExe(exe, process.platform), ...(dir && { KEYSMITH_INSTALL_DIR: dir }) },
-  }).exited;
+  if (platform === "win32") await markInstalled(version).catch(() => {});
+}
+
+export function cleanOldExe(exe = process.execPath) {
+  const dir = dirname(exe);
+  if (!/^keysmith(\.exe)?$/i.test(basename(exe))) return;
+  try {
+    for (const name of readdirSync(dir)) {
+      // the new file is itself a stale-looking .new while installUpdate runs it to check the version
+      if (name === "keysmith.old.exe" || /^keysmith.*\.new$/.test(name)) {
+        if (join(dir, name) !== exe) rmSync(join(dir, name), { force: true });
+      }
+    }
+  } catch {}
+}
+
+export const relaunch: Relaunch = async (exe, args, version) => {
+  // ctrl+c belongs to the new keysmith. if it also ended this one, the shell prompt would come back underneath it
+  const ignore = () => {};
+  process.on("SIGINT", ignore);
+  try {
+    return await Bun.spawn([exe, ...args], {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+      env: { ...process.env, KEYSMITH_JUST_UPDATED: version },
+    }).exited;
+  } finally {
+    process.off("SIGINT", ignore);
+  }
 };
