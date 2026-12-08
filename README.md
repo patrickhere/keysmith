@@ -23,6 +23,16 @@ mac and linux:
 curl -fsSL https://keysmith.hartforge.dev/install | sh
 ```
 
+if a company network blocks keysmith.hartforge.dev, the same scripts come straight from github:
+
+```powershell
+irm https://raw.githubusercontent.com/patrickhere/keysmith/main/install.ps1 | iex
+```
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/patrickhere/keysmith/main/install.sh | sh
+```
+
 when a newer release is out, keysmith offers "update now" in the menu, which downloads the new version, checks its checksum, swaps it in and restarts in the same window. if anything fails it says so and your old version stays.
 
 you can also grab the binary for your machine from the [releases page](https://github.com/patrickhere/keysmith/releases) and run it from a terminal:

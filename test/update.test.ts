@@ -154,9 +154,9 @@ test("a non-empty opt-out skips the check and an empty one allows it", async () 
 });
 
 test.each([
-  ["win32", "irm https://keysmith.hartforge.dev/install | iex"],
-  ["linux", "curl -fsSL https://keysmith.hartforge.dev/install | sh"],
-  ["darwin", "curl -fsSL https://keysmith.hartforge.dev/install | sh"],
+  ["win32", "irm https://raw.githubusercontent.com/patrickhere/keysmith/main/install.ps1 | iex"],
+  ["linux", "curl -fsSL https://raw.githubusercontent.com/patrickhere/keysmith/main/install.sh | sh"],
+  ["darwin", "curl -fsSL https://raw.githubusercontent.com/patrickhere/keysmith/main/install.sh | sh"],
 ] as const)("notice shows the install command on %s", (platform, command) => {
   expect(updateNotice("0.2.0", platform)).toBe(`keysmith 0.2.0 is out. pick "update now" in the menu, or close keysmith and run: ${command}`);
 });
@@ -284,7 +284,7 @@ test("only a copy named keysmith replaces itself", async () => {
 test("an unknown platform refuses and shows the install command", async () => {
   const request = release("keysmith-linux-x64", good);
   const exe = install("keysmith");
-  await expect(installUpdate("0.2.0", undefined, { exe, platform: "linux", arch: "arm64", request })).rejects.toThrow("curl -fsSL https://keysmith.hartforge.dev/install | sh");
+  await expect(installUpdate("0.2.0", undefined, { exe, platform: "linux", arch: "arm64", request })).rejects.toThrow("curl -fsSL https://raw.githubusercontent.com/patrickhere/keysmith/main/install.sh | sh");
   expect(request).not.toHaveBeenCalled();
 });
 

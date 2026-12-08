@@ -6,7 +6,7 @@ import { settingsDir } from "./store";
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 const RELEASES_API = "https://api.github.com/repos/patrickhere/keysmith/releases?per_page=20";
-const INSTALL_URL = "https://keysmith.hartforge.dev/install";
+const INSTALL_URL = "https://raw.githubusercontent.com/patrickhere/keysmith/main/install";
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 type Cache = { checkedAt: number; latest: string | null };
 type Version = { text: string; core: number[]; pre: string[] };
@@ -98,7 +98,7 @@ export const setFoundUpdate = (version: string | null) => {
 export const updateFound = () => announced.promise;
 
 export function installCommand(platform = process.platform): string {
-  return platform === "win32" ? `irm ${INSTALL_URL} | iex` : `curl -fsSL ${INSTALL_URL} | sh`;
+  return platform === "win32" ? `irm ${INSTALL_URL}.ps1 | iex` : `curl -fsSL ${INSTALL_URL}.sh | sh`;
 }
 
 export function updateNotice(version: string, platform = process.platform): string {
