@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { buildJob, clearJob, overwriteText, writeJob, type Job, type WriteFailure } from "./job";
 import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./share";
-import { checkKeychain, clearLastJob, deletePattern, loadProfiles, readLastJob, readPattern, removeSkippedProfiles, saveLastJob, savePattern, saveProfiles, settingsFile, type Profile } from "./store";
+import { checkKeychain, deletePattern, loadProfiles, readPattern, removeSkippedProfiles, savePattern, saveProfiles, settingsFile, type Profile } from "./store";
 import { checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
 import { foundUpdate, readUpdateCache } from "./update";
@@ -27,16 +27,8 @@ function describe(p: Profile) {
   ui.say(`  long press: ${pressLabel(p.long)}${enter}`, "dim");
 }
 
-function pickProfile(profiles: Profile[], label: string, lastId?: string) {
-  const last = profiles.find((p) => p.id === lastId);
-  const ordered = last ? [last, ...profiles.filter((p) => p !== last)] : profiles;
-  return ui.choose(label, ordered.map((p) => ({ name: p === last ? `${p.name} (last used)` : p.name, value: p })));
-}
-
-function rememberJob(job: Job) {
-  try {
-    saveLastJob(job.profile.id, job.values);
-  } catch {}
+function pickProfile(profiles: Profile[], label: string) {
+  return ui.choose(label, profiles.map((p) => ({ name: p.name, value: p })));
 }
 
 // handles quotes and escaped spaces from dragging a file into the terminal
@@ -132,8 +124,7 @@ async function newJob(): Promise<Job | null> {
     ui.say("no profiles yet. add one from profiles first.", "warn");
     return null;
   }
-  const last = readLastJob();
-  const profile = await pickProfile(profiles, "which profile", last?.id);
+  const profile = await pickProfile(profiles, "which profile");
   if (!profile) return null;
   let pattern: string;
   try {
@@ -145,7 +136,7 @@ async function newJob(): Promise<Job | null> {
   const values: Record<string, string> = Object.create(null);
   for (const name of placeholders(pattern)) {
     while (true) {
-      const v = await ui.text(`value for {${name}}`, last?.values[name] ?? "");
+      const v = await ui.text(`value for {${name}}`);
       if (v === null) return null;
       const problem = checkValue(v);
       if (!problem) {
@@ -349,7 +340,6 @@ export async function programOne() {
     const err = await writeWithRecovery(job, key, states);
     if (!err) {
       ui.say(`${label} is done.`, "ok");
-      rememberJob(job);
       await testKey(job);
     }
   } finally {
@@ -428,7 +418,6 @@ export async function programMany() {
         }
       }
     }
-    if (done.size) rememberJob(job);
     const programmed = done.size ? ` (${[...done.values()].join("; ")})` : "";
     const reminder = mode === "all" && done.size ? ". test the keys on the real sign-in screen." : "";
     ui.say(`programmed: ${done.size}${programmed}${reminder}`, done.size ? "ok" : "info");
@@ -674,7 +663,6 @@ async function removeProfile() {
   try {
     await ui.busy("removing the password from the keychain", () => deletePattern(p.id));
     saveProfiles(profiles.filter((x) => x.id !== p.id));
-    clearLastJob(p.id);
     ui.say(`removed ${p.name}.`, "ok");
   } catch (e) {
     ui.say(`couldn't remove it from the keychain, so the profile stays: ${(e as Error).message}`, "err");

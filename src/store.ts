@@ -108,36 +108,6 @@ export function saveProfiles(profiles: Profile[]) {
   writeSettings({ ...settings, profiles: [...list, ...profiles.slice(next)] });
 }
 
-export type LastJob = { id: string; values: Record<string, string> };
-
-function lastJobFile() {
-  return join(settingsDir(), "last-job.json");
-}
-
-export function readLastJob(): LastJob | null {
-  try {
-    const raw = JSON.parse(readFileSync(lastJobFile(), "utf8"));
-    const values = raw?.values;
-    if (typeof raw?.id !== "string" || !values || typeof values !== "object" || Array.isArray(values)) return null;
-    if (!Object.values(values).every((v) => typeof v === "string")) return null;
-    return { id: raw.id, values: Object.assign(Object.create(null), values) };
-  } catch {
-    return null;
-  }
-}
-
-export function saveLastJob(id: string, values: Record<string, string>) {
-  mkdirSync(settingsDir(), { recursive: true });
-  const file = lastJobFile();
-  const temp = `${file}.${crypto.randomUUID()}.tmp`;
-  writeFileSync(temp, JSON.stringify({ id, values: { ...values } }) + "\n", { mode: 0o600 });
-  renameSync(temp, file);
-}
-
-export function clearLastJob(id: string) {
-  if (readLastJob()?.id === id) rmSync(lastJobFile(), { force: true });
-}
-
 export function removeSkippedProfiles() {
   const settings = readSettings();
   if (!settings) return;
