@@ -10,7 +10,8 @@ type Prompt =
   | { kind: "secret"; label: string; resolve: (v: string | null) => void }
   | { kind: "capture"; label: string; resolve: (v: Capture | null) => void }
   | { kind: "choice"; label: string; options: Choice<unknown>[]; resolve: (v: unknown) => void }
-  | { kind: "busy"; label: string };
+  | { kind: "busy"; label: string }
+  | { kind: "wait"; label: string; resolve: (v: null) => void };
 
 const ACCENT = "#c9a227";
 const TONES: Record<Tone, string> = {
@@ -71,6 +72,27 @@ export const ui = {
   },
   async pause(label = "done") {
     await ui.choose(label, [{ name: "back", value: true }]);
+  },
+  // polls until it returns a value; esc gives null. an unanswered poll after esc is dropped
+  async wait<T>(label: string, poll: () => Promise<T | undefined>, ms: number): Promise<T | null> {
+    let live = true;
+    const cancelled = new Promise<null>((resolve) => {
+      setPrompt({ kind: "wait", label, resolve: () => { live = false; setPrompt(null); resolve(null); } });
+    });
+    const found = (async () => {
+      while (live) {
+        const v = await poll();
+        if (!live) return null;
+        if (v !== undefined) {
+          live = false;
+          setPrompt(null);
+          return v;
+        }
+        await Bun.sleep(ms);
+      }
+      return null;
+    })();
+    return Promise.race([cancelled, found]);
   },
   async busy<T>(label: string, work: () => Promise<T>): Promise<T> {
     setPrompt({ kind: "busy", label });
@@ -212,6 +234,9 @@ export function App() {
             </Match>
             <Match when={p.kind === "busy"}>
               <text fg={TONES.dim}>{p.label}...</text>
+            </Match>
+            <Match when={p.kind === "wait"}>
+              <text fg={ACCENT}>{p.label}</text>
             </Match>
           </Switch>
         )}

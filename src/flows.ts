@@ -348,7 +348,26 @@ export async function programOne() {
   await ui.pause();
 }
 
-export async function programMany() {
+async function swapWrite(job: Job, key: Key, done: Map<string, string>, failed: Map<string, { label: string; err: string }>) {
+  const label = keyLabel(key);
+  const states = await readSlots(job, key);
+  if (hasTargetState(job, states, "programmed")) {
+    if (!(await ui.confirm(`${label} already has something on it. overwrite it?`))) return false;
+  } else if (hasTargetState(job, states, "unknown")) {
+    if (!(await ui.confirm(`overwrite ${overwriteText(job, states)} on ${label}?`))) return false;
+  }
+  const err = await writeWithRecovery(job, key, states);
+  if (err) {
+    failed.set(key.serial, { label, err });
+    return false;
+  }
+  done.set(key.serial, label);
+  failed.delete(key.serial);
+  await testKey(job);
+  return true;
+}
+
+export async function programMany(pollMs = 1000) {
   ui.screen("program multiple keys");
   const mode = await ui.choose("how", [
     { name: "every key plugged in right now", value: "all" },
@@ -393,29 +412,41 @@ export async function programMany() {
     } else {
       stickyOtp = true;
       ui.say(`keysmith checks ${overwriteText(job)} on each key before writing.`);
-      while (await ui.confirm("plug in the next key", true)) {
-        const key = await singleKey();
-        if (!key) continue;
+      let last = "";
+      const note = (text: string, tone: "warn" | "err") => {
+        if (text !== last) ui.say(text, tone);
+        last = text;
+      };
+      const look = async (): Promise<Key | undefined> => {
+        let found;
+        try {
+          found = await listKeys();
+        } catch (e) {
+          return void note((e as Error).message, "err");
+        }
+        if (found.denied) return void note(deniedKeys(found.denied), "err");
+        if (found.total === 0) return void (last = "");
+        if (found.total > 1) return void note(`${found.total} keys are plugged in. unplug all but one.`, "err");
+        if (found.keys.length !== 1) return void note("this key doesn't report a serial number, so keysmith can't target it safely.", "err");
+        return found.keys[0];
+      };
+      const gone = async (serial: string) => {
+        try {
+          return (await listKeys()).keys.some((k) => k.serial === serial) ? undefined : true;
+        } catch {}
+      };
+      while (true) {
+        const key = await ui.wait("plug in the next key. esc finishes.", look, pollMs);
+        if (!key) break;
+        last = "";
         const label = keyLabel(key);
         if (done.has(key.serial)) {
           ui.say(`${label} is already done. swap in the next one.`, "warn");
-          continue;
+        } else if (await swapWrite(job, key, done, failed)) {
+          if (process.stdout.isTTY) process.stdout.write("\x07");
+          ui.say(`${label} done, unplug it.`, "ok");
         }
-        const states = await readSlots(job, key);
-        if (hasTargetState(job, states, "programmed")) {
-          if (!(await ui.confirm(`${label} already has something on it. overwrite it?`))) continue;
-        } else if (hasTargetState(job, states, "unknown")) {
-          if (!(await ui.confirm(`overwrite ${overwriteText(job, states)} on ${label}?`))) continue;
-        }
-        const err = await writeWithRecovery(job, key, states);
-        if (err) {
-          failed.set(key.serial, { label, err });
-        } else {
-          done.set(key.serial, label);
-          failed.delete(key.serial);
-          ui.say(`${label} is done.`, "ok");
-          await testKey(job);
-        }
+        if (!(await ui.wait(`unplug ${label}. esc finishes.`, () => gone(key.serial), pollMs))) break;
       }
     }
     const programmed = done.size ? ` (${[...done.values()].join("; ")})` : "";

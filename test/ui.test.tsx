@@ -297,33 +297,76 @@ test("all mode distinguishes empty, programmed, OTP off and unsupported keys", a
   expect(touch("222", 2)).toBe("old\r");
 });
 
-test("swap mode skips a completed serial, asks before an overwrite, and rejects untargetable keys", async () => {
+async function startSwap() {
   seed();
-  const flow = programMany();
+  const flow = programMany(20);
   await pick("how", 1);
   await pick("which profile");
-  await pick("plug in the next key");
-  await pick("test the key now?", 1);
-  await pick("plug in the next key");
-  await until("serial 111 is already done.");
+  await until("plug in the next key. esc finishes.");
+  return { flow };
+}
 
-  const first = { ...readDevices()[0]!, plugged: false };
-  writeDevices([first, device("222", { slots: { 1: oldProgram, 2: null } })]);
-  await pick("plug in the next key");
-  await pick("serial 222 already has something on it. overwrite it?", 1);
-  await pick("test the key now?", 1);
-  expect(touch("222", 1)).toBe(password);
+function bells() {
+  const stdout = process.stdout as { isTTY?: boolean };
+  const was = stdout.isTTY;
+  stdout.isTTY = true;
+  const write = spyOn(process.stdout, "write").mockImplementation(() => true);
+  return {
+    count: () => write.mock.calls.filter(([c]) => c === "\x07").length,
+    restore() {
+      write.mockRestore();
+      stdout.isTTY = was;
+    },
+  };
+}
 
-  writeDevices([first, device(null)]);
-  await pick("plug in the next key");
+const written = () => calls().filter(({ args }) => args.includes("static")).map(({ args }) => args[1]);
+
+test("swap mode writes each key as it is plugged in, rings once, and skips a done key", async () => {
+  const bell = bells();
+  try {
+    const { flow } = await startSwap();
+    writeDevices([device("111")]);
+    await pick("test the key now?", 1);
+    await until("serial 111 done, unplug it.");
+    expect(bell.count()).toBe(1);
+    const first = { ...device("111"), plugged: false };
+    writeDevices([first, device("222")]);
+    await pick("test the key now?", 1);
+    await until("serial 222 done, unplug it.");
+    expect(bell.count()).toBe(2);
+
+    writeDevices([{ ...first, plugged: true }]);
+    await until("serial 111 is already done. swap in the next one.");
+    await Bun.sleep(100);
+    expect((await frame()).split("serial 111 is already done").length).toBe(2);
+
+    input.pressEscape();
+    await Bun.sleep(200);
+    expect(await until("programmed: 2")).toMatch(/serial 111; .*serial 222/);
+    await finish(flow);
+    expect(written()).toEqual(["111", "222"]);
+  } finally {
+    bell.restore();
+  }
+});
+
+test("swap mode asks before an overwrite and says untargetable situations once", async () => {
+  const { flow } = await startSwap();
+  writeDevices([device("333", { slots: { 1: oldProgram, 2: null } })]);
+  await pick("serial 333 already has something on it. overwrite it?", 1);
+  await pick("test the key now?", 1);
+  await until("serial 333 done, unplug it.");
+  writeDevices([device("333", { plugged: false }), device(null)]);
   await until("doesn't report a serial number");
-  writeDevices([first, device("333", { model: "YubiKey", denied: true })]);
-  await pick("plug in the next key");
-  await until("1 key only shows its FIDO side");
-  await pick("plug in the next key", 1);
-  await until("programmed: 2");
+  await Bun.sleep(100);
+  expect((await frame()).split("doesn't report a serial number").length).toBe(2);
+  writeDevices([device("333", { plugged: false })]);
+  await until("plug in the next key. esc finishes.");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await until("programmed: 1");
   await finish(flow);
-  expect(calls().filter(({ args }) => args.includes("static")).map(({ args }) => args[1])).toEqual(["111", "222"]);
 });
 
 async function startKeyTest() {
