@@ -4,7 +4,7 @@ import { render } from "@opentui/solid";
 import { mainMenu } from "./flows";
 import { purgeSettings } from "./store";
 import { App, ui } from "./ui";
-import { checkForUpdate, type Launch, launchUpdate, setFoundUpdate, updateArgv, updateNotice } from "./update";
+import { checkForUpdate, foundUpdate, type Launch, launchUpdate, setFoundUpdate, updateNotice } from "./update";
 import { findYkman, installPlan, parseYkmanMajor, useYkman, version } from "./ykman";
 
 // runs before the tui starts so installers get a normal terminal for their own prompts
@@ -87,6 +87,7 @@ export async function main(args = process.argv, createRenderer = createCliRender
   // ctrl+c can destroy the renderer while a flow is still waiting for input.
   const closed = new Promise<void>((resolve) => renderer.once("destroy", resolve));
   let picked: "update" | void;
+  let updateVersion: string | null = null;
   try {
     await render(App, renderer);
     const check = checkForUpdate(runningVersion).then((latest) => {
@@ -97,13 +98,14 @@ export async function main(args = process.argv, createRenderer = createCliRender
     // a cached answer lands in time for the first menu, a slow fetch only shows up as the notice
     await Promise.race([check, Bun.sleep(500)]);
     picked = await Promise.race([mainMenu(), closed]);
+    updateVersion = foundUpdate();
   } finally {
     renderer.destroy();
     setFoundUpdate(null);
   }
-  if (picked === "update") {
+  if (picked === "update" && updateVersion) {
     if (process.platform === "win32") console.log("opening the installer in a new window.");
-    return launch(updateArgv());
+    return launch(updateVersion);
   }
   return 0;
 }

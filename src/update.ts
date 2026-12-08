@@ -93,19 +93,26 @@ export function updateNotice(version: string, platform = process.platform): stri
   return `keysmith ${version} is out. pick "update now" in the menu, or close keysmith and run: ${installCommand(platform)}`;
 }
 
-export function updateArgv(platform = process.platform): string[] {
+export function updateArgv(version: string, platform = process.platform): string[] {
+  if (!parseVersion(version)) throw new Error("invalid update version");
   if (platform !== "win32") return ["sh", "-c", installCommand(platform)];
-  const script = `Start-Sleep -Seconds 2; ${installCommand(platform)}; Read-Host 'press enter to close'`;
+  const script = `$env:KEYSMITH_VERSION='v${version}'; Start-Sleep -Seconds 2; ${installCommand(platform)}; Read-Host 'press enter to close'`;
   return ["cmd.exe", "/c", "start", "keysmith update", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script];
 }
 
-export type Launch = (argv: string[]) => Promise<number>;
+export type Launch = (version: string) => Promise<number>;
 
-export const launchUpdate: Launch = async (argv) => {
+export const launchUpdate: Launch = async (version) => {
+  const argv = updateArgv(version);
   if (process.platform === "win32") {
     const child = Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     child.unref();
     return 0;
   }
-  return Bun.spawn(argv, { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
+  return Bun.spawn(argv, {
+    stdin: "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
+    env: { ...process.env, KEYSMITH_VERSION: `v${version}` },
+  }).exited;
 };

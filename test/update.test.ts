@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkForUpdate, updateArgv, updateNotice } from "../src/update";
+import { checkForUpdate, launchUpdate, updateArgv, updateNotice } from "../src/update";
 
 const day = 24 * 60 * 60 * 1000;
 const checkedAt = Date.UTC(2026, 0, 1);
@@ -139,10 +139,41 @@ test.each([
   ["darwin", "curl -fsSL https://keysmith.hartforge.dev/install | sh"],
 ] as const)("notice and installer argv on %s", (platform, command) => {
   expect(updateNotice("0.2.0", platform)).toBe(`keysmith 0.2.0 is out. pick "update now" in the menu, or close keysmith and run: ${command}`);
-  const argv = updateArgv(platform);
+  const argv = updateArgv("0.2.0", platform);
   if (platform === "win32") {
     expect(argv.slice(0, 5)).toEqual(["cmd.exe", "/c", "start", "keysmith update", "powershell.exe"]);
-    expect(argv.at(-1)).toContain("Start-Sleep");
+    expect(argv.at(-1)).toStartWith("$env:KEYSMITH_VERSION='v0.2.0'; Start-Sleep");
     expect(argv.at(-1)).toContain("https://keysmith.hartforge.dev/install");
-  } else expect(argv).toEqual(["sh", "-c", command]);
+  } else {
+    expect(argv).toEqual(["sh", "-c", command]);
+    expect(argv.join(" ")).not.toContain("KEYSMITH_VERSION");
+  }
+});
+
+test.each(["linux", "darwin"] as const)("installer env pins the announced version on %s", async (platform) => {
+  const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: platform });
+  const child = { exited: Promise.resolve(0), unref() {} };
+  const spawn = spyOn(Bun, "spawn").mockReturnValue(child as unknown as ReturnType<typeof Bun.spawn>);
+  try {
+    expect(await launchUpdate("0.2.0")).toBe(0);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0]![0]).toEqual(updateArgv("0.2.0", platform));
+    expect(spawn.mock.calls[0]![1]).toMatchObject({ env: { KEYSMITH_VERSION: "v0.2.0" } });
+  } finally {
+    spawn.mockRestore();
+    Object.defineProperty(process, "platform", original);
+  }
+});
+
+test("an invalid announced version refuses to launch", async () => {
+  const child = { exited: Promise.resolve(0), unref() {} };
+  const spawn = spyOn(Bun, "spawn").mockReturnValue(child as unknown as ReturnType<typeof Bun.spawn>);
+  try {
+    expect(() => updateArgv("0.2.0';invalid'", "win32")).toThrow("invalid update version");
+    await expect(launchUpdate("0.2.0';invalid'")).rejects.toThrow("invalid update version");
+    expect(spawn).not.toHaveBeenCalled();
+  } finally {
+    spawn.mockRestore();
+  }
 });

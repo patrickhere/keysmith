@@ -36,7 +36,7 @@ on windows, double-click `keysmith-windows-x64.exe` or run it from windows termi
 
 keysmith needs ykman 5.x (the yubikey manager cli). the installer checks for it and offers to set it up if it's missing. if you downloaded the binary by hand, keysmith can also help set up ykman on first run. ykman 6 changed how it reads passwords, so keysmith stops with a message if it finds 6.x.
 
-keysmith checks github at most once a day and shows a note if there's a newer release, but never updates itself (`KEYSMITH_NO_UPDATE_CHECK=1` turns off the check).
+keysmith checks github at most once a day and shows a note if there's a newer release. it only updates when you pick "update now" or rerun the install command. set `KEYSMITH_NO_UPDATE_CHECK=1` to turn off the check.
 
 ## uninstalling
 

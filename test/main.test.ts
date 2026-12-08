@@ -175,16 +175,21 @@ test.each(["win32", "linux"] as const)("update now closes the renderer, then lau
   const log = spyOn(console, "log").mockImplementation(() => {});
   const screen = await createTestRenderer({ width: 120, height: 40 });
   let opened = false;
-  const calls: { argv: string[]; destroyed: boolean }[] = [];
-  const flow = main([], async () => screen.renderer, async (argv) => {
-    calls.push({ argv, destroyed: screen.renderer.isDestroyed });
+  const calls: { version: string; destroyed: boolean }[] = [];
+  const flow = main([], async () => screen.renderer, async (version) => {
+    calls.push({ version, destroyed: screen.renderer.isDestroyed });
     return 7;
   });
   try {
     await waitFor(screen, "update now (0.2.0)");
-    expect(screen.captureCharFrame()).toContain('pick "update now" in the menu');
     screen.mockInput.pressEnter();
     await waitFor(screen, "continue?");
+    screen.mockInput.pressEnter();
+    await waitFor(screen, "what do you want to do");
+    expect(calls).toHaveLength(0);
+    screen.mockInput.pressEnter();
+    await waitFor(screen, "continue?");
+    screen.mockInput.pressArrow("down");
     screen.mockInput.pressEnter();
     expect(await flow).toBe(7);
     opened = log.mock.calls.some(([line]) => line === "opening the installer in a new window.");
@@ -196,8 +201,8 @@ test.each(["win32", "linux"] as const)("update now closes the renderer, then lau
   }
   expect(calls).toHaveLength(1);
   expect(calls[0]!.destroyed).toBe(true);
-  expect(calls[0]!.argv).toEqual(updateArgv(platform));
-  expect(calls[0]!.argv.join(" ")).toContain("keysmith.hartforge.dev/install");
+  expect(calls[0]!.version).toBe("0.2.0");
+  expect(updateArgv("0.2.0", platform).join(" ")).toContain("keysmith.hartforge.dev/install");
   expect(opened).toBe(platform === "win32");
 });
 

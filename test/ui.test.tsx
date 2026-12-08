@@ -602,10 +602,10 @@ test("update now is first only when a newer version is known, and no goes back t
     expect(shown.indexOf("update now (0.2.0)")).toBeLessThan(shown.indexOf("program a key"));
     await pick(menu);
     await until("keysmith will close and install 0.2.0. your profiles stay. continue?");
-    await pick("continue?", 1);
+    await pick("continue?");
     expect(await until("update now (0.2.0)")).toContain(menu);
     await pick(menu);
-    await pick("continue?");
+    await pick("continue?", 1);
     expect(await again).toBe("update");
   } finally {
     setFoundUpdate(null);

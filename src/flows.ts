@@ -834,7 +834,7 @@ export async function mainMenu(): Promise<"update" | void> {
     if (pick === "quit") return;
     if (pick === null) continue;
     if (pick === "update") {
-      if (await ui.confirm(`keysmith will close and install ${newer}. your profiles stay. continue?`, true)) return "update";
+      if (await ui.confirm(`keysmith will close and install ${newer}. your profiles stay. continue?`)) return "update";
       continue;
     }
     try {
