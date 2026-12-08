@@ -477,7 +477,7 @@ test("capture explains a same-length mismatch and rejects an extra enter before 
   expect(mismatch).not.toContain("Sample32");
   await pick("try again");
   await type("touch the key now", password);
-  expect(await until("it typed something else. check you touched the right key.")).not.toContain("short press: matches");
+  expect(await until("the characters match, but the key pressed enter at the end.")).not.toContain("short press: matches");
   await pick("try again");
   await until("touch the key now");
   await feedTouch("111", 1);
