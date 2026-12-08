@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { device, readDevices, touch, writeDevices } from "../devices";
-import { checkKeychain, type Profile } from "../../src/store";
+import { checkKeychain } from "../../src/store";
 import assert from "node:assert/strict";
 import { terminalScreen } from "./terminal";
 
@@ -170,10 +170,10 @@ try {
   console.log(keychain ? "binary e2e passed: profile, export/import, restored slot writes and touches, and clean exit" : "binary smoke passed: key detection and clean exit");
 } finally {
   try {
-    const settings = join(home, "settings.json");
-    if (await Bun.file(settings).exists()) {
-      const { profiles }: { profiles: Profile[] } = JSON.parse(readFileSync(settings, "utf8"));
-      for (const profile of profiles) await Bun.secrets.delete({ service: "keysmith", name: profile.id });
+    // macos only lets the app that saved a keychain entry delete it
+    if (await Bun.file(join(home, "settings.json")).exists()) {
+      const purge = Bun.spawnSync([binary, "--purge"], { env: { ...process.env, KEYSMITH_HOME: home } });
+      assert.equal(purge.exitCode, 0, purge.stdout.toString() + purge.stderr.toString());
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
