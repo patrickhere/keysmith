@@ -53,13 +53,17 @@ export async function run(args: string[], stdin?: string, secrets: string[] = []
     stderr: "pipe",
     env: process.env,
     windowsHide: true,
-    timeout,
   });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    proc.kill();
+  }, timeout);
   const [out, err, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited,
-  ]);
+  ]).finally(() => clearTimeout(timer));
   let o = out;
   let e = err;
   for (const s of secrets) {
@@ -67,7 +71,8 @@ export async function run(args: string[], stdin?: string, secrets: string[] = []
     o = o.split(s).join("****");
     e = e.split(s).join("****");
   }
-  if (proc.signalCode) return { code: 1, out: "", err: YKMAN_TIMEOUT };
+  if (timedOut) return { code: 1, out: "", err: YKMAN_TIMEOUT };
+  if (proc.signalCode) return { code: 1, out: "", err: `ykman stopped unexpectedly (${proc.signalCode}).` };
   return { code, out: o.trim(), err: e.trim() };
 }
 

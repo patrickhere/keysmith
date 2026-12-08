@@ -206,6 +206,10 @@ describe("ykman", () => {
     expect(calls()[0]?.args).toEqual(["sleep"]);
   });
 
+  test("a ykman killed by something else is not reported as a timeout", async () => {
+    expect(await run(["crash"])).toEqual({ code: 1, out: "", err: "ykman stopped unexpectedly (SIGKILL)." });
+  });
+
   test("findYkman prefers the override to a real PATH match", () => {
     const { PATH, KEYSMITH_YKMAN } = process.env;
     try {

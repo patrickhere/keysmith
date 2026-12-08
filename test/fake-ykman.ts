@@ -50,6 +50,7 @@ const stdin = (await new Response(Bun.stdin.stream()).text()).replace(/\r\n/g, "
 const log = process.env.FAKE_YKMAN_LOG;
 if (log) appendFileSync(log, JSON.stringify({ args, stdin }) + "\n");
 if (args[0] === "sleep") await Bun.sleep(30_000);
+if (args[0] === "crash") process.kill(process.pid, "SIGKILL");
 if (args[0] === "echo") {
   console.log(stdin.trimEnd());
   console.error(stdin.trimEnd());
