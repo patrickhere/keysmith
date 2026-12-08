@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { checkPresses, checkUsername, PRESS_MODES, type PressMode } from "./text";
@@ -188,12 +188,19 @@ export async function purgeSettings(): Promise<number> {
   if (failed) console.error(`couldn't remove ${failed} saved password(s) from the keychain`);
 
   try {
-    rmSync(dir, { recursive: true, force: true });
-    console.log(`removed ${dir}`);
+    for (const name of readdirSync(dir)) {
+      if (["settings.json", "update-check.json", "last-job.json"].includes(name) || /^(?:settings|update-check)\.json\..*\.tmp$/.test(name)) {
+        rmSync(join(dir, name), { force: true });
+      }
+    }
+    if (readdirSync(dir).length === 0) rmdirSync(dir);
   } catch (e) {
-    console.error(`couldn't remove ${dir}: ${(e as Error).message}`);
-    return 1;
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.error(`couldn't remove ${dir}: ${(e as Error).message}`);
+      return 1;
+    }
   }
+  console.log(`removed keysmith's files from ${dir}`);
   return failed ? 1 : 0;
 }
 

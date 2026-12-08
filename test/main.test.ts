@@ -56,13 +56,30 @@ test.each(["missing", "damaged"] as const)("purge works without ykman when setti
     expect(which).not.toHaveBeenCalled();
     expect(question).not.toHaveBeenCalled();
     expect(error.mock.calls).toEqual([[state === "missing" ? `settings file is missing: ${path}` : `couldn't read settings file: ${path}`]]);
-    expect(log.mock.calls).toEqual([["removed 0 saved password(s)"], [`removed ${home}`]]);
+    expect(log.mock.calls).toEqual([["removed 0 saved password(s)"], [`removed keysmith's files from ${home}`]]);
     expect(existsSync(home)).toBe(false);
   } finally {
     which.mockRestore();
     question.mockRestore();
     log.mockRestore();
     error.mockRestore();
+  }
+});
+
+test("purge keeps unrelated files in KEYSMITH_HOME", async () => {
+  const owned = ["settings.json", "update-check.json", "last-job.json", "settings.json.test.tmp", "update-check.json.test.tmp"];
+  for (const name of owned) writeFileSync(join(home, name), '{"profiles":[]}');
+  const unrelated = join(home, "unrelated.txt");
+  writeFileSync(unrelated, "keep me");
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    expect(await main(["--purge"])).toBe(0);
+    expect(existsSync(home)).toBe(true);
+    expect(existsSync(unrelated)).toBe(true);
+    for (const name of owned) expect(existsSync(join(home, name))).toBe(false);
+    expect(log.mock.calls).toEqual([["removed 0 saved password(s)"], [`removed keysmith's files from ${home}`]]);
+  } finally {
+    log.mockRestore();
   }
 });
 

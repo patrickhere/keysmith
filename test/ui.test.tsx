@@ -59,7 +59,7 @@ test.each([false, true])("purge removes saved passwords and settings even with a
     expect(await purgeSettings()).toBe(fails ? 1 : 0);
     expect([...keychain.keys()]).toEqual(fails ? [profile.id] : []);
     expect(existsSync(home)).toBe(false);
-    expect(log.mock.calls).toEqual([[`removed ${fails ? 2 : 3} saved password(s)`], [`removed ${home}`]]);
+    expect(log.mock.calls).toEqual([[`removed ${fails ? 2 : 3} saved password(s)`], [`removed keysmith's files from ${home}`]]);
     expect(error.mock.calls).toEqual(fails ? [["couldn't remove 1 saved password(s) from the keychain"]] : []);
   } finally {
     remove.mockRestore();
