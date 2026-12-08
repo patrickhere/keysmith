@@ -295,8 +295,8 @@ function mismatchHint(text: string, expected: string, other: string | null, ente
   return "it typed something else. check you touched the right key.";
 }
 
-async function testKey(job: Job) {
-  if (!(await ui.confirm("test the key now?", true))) return;
+async function testKey(job: Job, ask = true) {
+  if (ask && !(await ui.confirm("test the key now?", true))) return;
   for (const [i, expected] of job.slots.entries()) {
     if (expected === null) continue;
     const press = i === 0 ? "short press" : "long press";
@@ -321,6 +321,21 @@ async function testKey(job: Job) {
       if (!again) break;
     }
   }
+}
+
+export async function testAKey() {
+  ui.screen("test a key");
+  const key = await retry(singleKey);
+  if (!key) return;
+  ui.say(`found ${keyLabel(key)}`, "dim");
+  const job = await newJob();
+  if (!job) return ui.pause();
+  try {
+    await testKey(job, false);
+  } finally {
+    clearJob(job);
+  }
+  await ui.pause();
 }
 
 export async function programOne() {
@@ -876,6 +891,7 @@ async function tools() {
   ui.screen("tools");
   const pick = await ui.choose<(() => Promise<void>) | "back">("tools", [
     { name: "doctor", value: doctor },
+    { name: "test a key", value: testAKey },
     { name: "wipe", value: wipe },
     { name: "back", value: "back" },
   ]);

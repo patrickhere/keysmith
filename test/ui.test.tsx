@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { testRender } from "@opentui/solid";
-import { checkKeys, exportFlow, importFlow, mainMenu, manageProfiles, programMany, programOne, wipe } from "../src/flows";
+import { checkKeys, exportFlow, importFlow, mainMenu, manageProfiles, programMany, programOne, testAKey, wipe } from "../src/flows";
 import { encryptExport } from "../src/share";
 import { loadProfiles, purgeSettings, saveProfiles, settingsFile, type Profile } from "../src/store";
 import { App, ui } from "../src/ui";
@@ -461,6 +461,38 @@ test("swap mode still asks about a key that was plugged in next to another one a
   expect(written()).toEqual([]);
 });
 
+async function startToolsKeyTest(typed: string) {
+  seed();
+  writeDevices([device("111", { slots: { 1: { text: typed, enter: false }, 2: null } })]);
+  const flow = testAKey();
+  await pick("which profile");
+  await until("short press: touch the key briefly");
+  return { flow };
+}
+
+function expectNoKeyWrites() {
+  expect(calls().some(({ args }) => ["static", "delete", "config"].some((command) => args.includes(command)))).toBe(false);
+}
+
+test("test a key matches a correctly programmed key without writing to it", async () => {
+  const { flow } = await startToolsKeyTest(password);
+  await feedTouch("111", 1);
+  expect(await until("short press: matches")).not.toContain(password);
+  await finish(flow);
+  expectNoKeyWrites();
+});
+
+test("test a key reports a different password without writing to the key", async () => {
+  const { flow } = await startToolsKeyTest("Sample32!");
+  await feedTouch("111", 1);
+  const result = await until("short press: doesn't match");
+  expect(result).toContain("the characters differ. this pc may not be using a us keyboard layout.");
+  await pick("try again", 1);
+  await finish(flow);
+  expect(touch("111", 1)).toBe("Sample32!");
+  expectNoKeyWrites();
+});
+
 async function startKeyTest() {
   seed();
   const { flow } = await program();
@@ -641,7 +673,7 @@ test("a username that leaves no room for the password is refused", async () => {
   await flow;
 });
 
-test("tools reaches doctor and wipe, then returns to the main menu", async () => {
+test("tools reaches doctor, key testing and wipe, then returns to the main menu", async () => {
   seed();
   const flow = mainMenu();
   await pick(menu, 4);
@@ -650,6 +682,13 @@ test("tools reaches doctor and wipe, then returns to the main menu", async () =>
   await pick("done");
   await pick(menu, 4);
   await pick("tools", 1);
+  await pick("which profile");
+  await until("short press: touch the key briefly");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await pick("done");
+  await pick(menu, 4);
+  await pick("tools", 2);
   await until("which keys");
   input.pressEscape();
   await Bun.sleep(200);

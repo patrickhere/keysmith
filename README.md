@@ -49,11 +49,12 @@ on macOS and linux, run `keysmith-uninstall`. if it isn't on your PATH, run it f
 - program one key, every key plugged in, or a stack of keys one after another
 - see which slots are already programmed before overwriting them
 - check which slots are in use, and wipe both slots when a job is done
+- test a key against a profile without writing to it
 - turn otp back on when a key has it switched off, which some companies do so keys don't type codes by accident
 - export profiles to an encrypted `.keysmith` file and import them on a teammate's machine
 - use doctor to check ykman, the keychain, settings, the last update check and plugged in keys
 
-doctor and wipe are under tools. run `keysmith --doctor` for the same doctor checks as plain text, without starting the menu. export and import are under profiles.
+doctor, test a key and wipe are under tools. run `keysmith --doctor` for the same doctor checks as plain text, without starting the menu. export and import are under profiles.
 
 ## where things live
 
