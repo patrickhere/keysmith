@@ -495,8 +495,14 @@ export async function wipe() {
     ui.say("cancelled, nothing was wiped.", "warn");
     return ui.pause();
   }
+  const blocked = await prepareOtp(keys);
   for (const key of keys) {
     const label = keyLabel(key);
+    const problem = blocked.get(key.serial);
+    if (problem && problem !== OTP_UNSUPPORTED) {
+      ui.say(`${label}: ${problem}`, "err");
+      continue;
+    }
     const state = await slotStatus(key.serial);
     const problems: string[] = [];
     for (const slot of [1, 2] as const) {

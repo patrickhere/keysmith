@@ -513,18 +513,19 @@ test.each([false, true])("wipes the selected keys and skips slots already empty,
   const flow = wipe();
   await pick("which keys", all ? 1 : 0);
   await pick("wipe both slots on", 1);
+  if (all) await pick("turn otp back on?");
   const result = await until("done", true);
   expect(result).toContain("serial 111 wiped");
   if (all) {
-    expect(result).toContain("serial 222: slot 1: ERROR: The connection type required");
+    expect(result).toContain("serial 222 wiped");
     expect(result).toContain("serial 333 wiped");
   }
   await finish(flow);
   expect(readDevices().map((key) => key.slots)).toEqual([
-    { 1: null, 2: null }, { 1: oldProgram, 2: null }, { 1: null, 2: all ? null : oldProgram },
+    { 1: null, 2: null }, { 1: all ? null : oldProgram, 2: null }, { 1: null, 2: all ? null : oldProgram },
   ]);
   expect(calls().filter(({ args }) => args.includes("delete")).map(({ args }) => [args[1], args.at(-1)])).toEqual(
-    all ? [["111", "1"], ["222", "1"], ["222", "2"], ["333", "2"]] : [["111", "1"]],
+    all ? [["111", "1"], ["222", "1"], ["333", "2"]] : [["111", "1"]],
   );
 });
 
@@ -576,6 +577,18 @@ test("doctor reports valid settings and update cache, and leaves keychain and se
     if (disabled === undefined) delete process.env.KEYSMITH_NO_UPDATE_CHECK;
     else process.env.KEYSMITH_NO_UPDATE_CHECK = disabled;
   }
+});
+
+test("wipe leaves a key with otp off alone when it isn't turned back on", async () => {
+  writeDevices([device("111", { otp: "Disabled", slots: { 1: oldProgram, 2: null } })]);
+  const flow = wipe();
+  await pick("which keys");
+  await pick("wipe both slots on", 1);
+  await pick("turn otp back on?", 1);
+  await until("serial 111: otp is still off.");
+  await finish(flow);
+  expect(readDevices()[0]?.slots).toEqual({ 1: oldProgram, 2: null });
+  expect(calls().some(({ args }) => args.includes("delete"))).toBe(false);
 });
 
 test("a press that is left alone doesn't say it presses enter", async () => {
