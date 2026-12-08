@@ -54,7 +54,7 @@ on macOS and linux, run `keysmith-uninstall`. if it isn't on your PATH, run it f
 - export profiles to an encrypted `.keysmith` file and import them on a teammate's machine
 - use doctor to check ykman, the keychain, settings, the last update check and plugged in keys
 
-doctor, test a key and wipe are under tools. run `keysmith --doctor` for the same doctor checks as plain text, without starting the menu. export and import are under profiles.
+doctor, test a key, swap presses and wipe are under tools. swap presses exchanges what the short and long press type, without retyping anything. run `keysmith --doctor` for the same doctor checks as plain text, without starting the menu. export and import are under profiles.
 
 ## where things live
 

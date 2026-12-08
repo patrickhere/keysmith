@@ -163,6 +163,13 @@ if (command[0] === "info") {
     for (const slot of [1, 2] as const) console.log(`Slot ${slot}: ${key.slots[slot] ? "programmed" : "empty"}`);
     process.exit(0);
   }
+  if (action === "swap") {
+    if (!force) confirm("Swap the two slots of the YubiKey?");
+    [key.slots[1], key.slots[2]] = [key.slots[2], key.slots[1]];
+    writeDevices(devices);
+    console.log("Slots swapped.");
+    process.exit(0);
+  }
   const pacing = option("--pacing", "-p");
   const layout = (option("--keyboard-layout", "-k") ?? "MODHEX").toUpperCase();
   const enter = !flag("--no-enter");

@@ -184,6 +184,15 @@ export async function setPacing(serial: string, slot: 1 | 2, pacing: number, ent
   }
 }
 
+export async function swapSlots(serial: string): Promise<string | null> {
+  try {
+    const r = await run(["--device", serial, "otp", "swap", "--force"]);
+    return r.code === 0 ? null : errorOf(r);
+  } catch {
+    return "ykman stopped unexpectedly.";
+  }
+}
+
 export async function deleteSlot(serial: string, slot: 1 | 2): Promise<string | null> {
   try {
     const r = await run(["--device", serial, "otp", "delete", "--force", String(slot)]);

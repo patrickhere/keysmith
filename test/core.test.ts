@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { buildJob, writeJob, type Job } from "../src/job";
 import { loadProfiles, removeSkippedProfiles, saveProfiles, type Profile } from "../src/store";
 import { checkFit, checkPattern, checkPresses, fill, isTypeable, placeholders, staticLength } from "../src/text";
-import { deleteSlot, enableOtp, findYkman, installPlan, listKeys, otpStatus, parseOtpStatus, parseYkmanMajor, run, slotStatus, YKMAN_TIMEOUT } from "../src/ykman";
+import { deleteSlot, enableOtp, findYkman, installPlan, listKeys, otpStatus, parseOtpStatus, parseYkmanMajor, run, slotStatus, swapSlots, YKMAN_TIMEOUT } from "../src/ykman";
 import { device, readDevices, touch, writeDevices } from "./devices";
 import { fixture } from "./fixtures";
 
@@ -396,13 +396,21 @@ describe("virtual ykman contract", () => {
   });
 });
 
-describe("virtual ykman settings", () => {
+describe("virtual ykman settings and swap", () => {
   test("settings changes enter and pacing but keeps the secret, and refuses an empty slot", async () => {
     expect((await run(["otp", "settings", "--force", "--pacing", "20", "1"])).err).toBe("ERROR: Not possible to update settings on an empty slot.");
     await run(["otp", "static", "--force", "--keyboard-layout", "US", "1"], "abc\n");
     expect(await run(["otp", "settings", "--force", "--pacing", "60", "--no-enter", "1"])).toEqual({ code: 0, out: "Settings for slot 1 updated.", err: "" });
     expect(readDevices()[0]!.slots[1]).toEqual({ text: "abc", enter: false, pacing: 60 });
     expect((await run(["otp", "settings", "--force", "--pacing", "30", "1"])).code).toBe(1);
+  });
+
+  test("swap exchanges the slots with their settings", async () => {
+    const one = { text: "one", enter: true, pacing: 20 };
+    writeDevices([device("111", { slots: { 1: one, 2: null } })]);
+    expect(await swapSlots("111")).toBeNull();
+    expect(readDevices()[0]!.slots).toEqual({ 1: null, 2: one });
+    expect(calls().at(-1)!.args).toEqual(["--device", "111", "otp", "swap", "--force"]);
   });
 });
 

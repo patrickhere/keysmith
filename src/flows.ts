@@ -7,7 +7,7 @@ import { checkKeychain, deletePattern, loadProfiles, readPattern, removeSkippedP
 import { checkFit, checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type Pacing, type PressMode } from "./text";
 import { ui } from "./ui";
 import { foundUpdate, type Install, installUpdate, readUpdateCache, Refused, updateFound } from "./update";
-import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, parseYkmanMajor, setPacing, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
+import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, parseYkmanMajor, setPacing, slotStatus, swapSlots, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
 
 const PRESS_CHOICES = [
   { name: "password", value: "password" as PressMode },
@@ -298,7 +298,9 @@ async function writeWithRecovery(job: Job, key: Key, states: [SlotState, SlotSta
 function mismatchHint(text: string, expected: string, other: string | null, enter: boolean, written: boolean): string {
   if (text === expected) return `the characters match, but the key ${enter ? "didn't press" : "pressed"} enter at the end.`;
   if (text.length < Math.min(2, expected.length)) return "nothing came through. touch the gold contact and try again.";
-  if (text === other) return "that looks like the other press. a long press needs about 3 seconds.";
+  if (text === other) {
+    return written ? "that looks like the other press. a long press needs about 3 seconds." : "that's what the other press should type. the presses on this key may be swapped.";
+  }
   if (!written) return "this key may hold a different profile or other values, or this pc isn't on a us keyboard layout.";
   if (text.length === expected.length) return "the characters differ. this pc may not be using a us keyboard layout.";
   return "it typed something else. check you touched the right key.";
@@ -539,6 +541,31 @@ export async function wipe() {
     if (problems.length) ui.say(`${label}: ${problems.join("; ")}`, "err");
     else ui.say(`${label} wiped`, "ok");
   }
+  await ui.pause();
+}
+
+export async function swapPresses() {
+  ui.screen("swap presses");
+  ui.say("exchanges what the short press and the long press type.");
+  const key = await retry(singleKey);
+  if (!key) return;
+  const label = keyLabel(key);
+  const problem = (await prepareOtp([key])).get(key.serial);
+  if (problem) {
+    ui.say(`${label}: ${problem}`, "err");
+    return ui.pause();
+  }
+  const [a, b] = await ui.busy(`reading slots on ${label}`, () => slotStatus(key.serial));
+  ui.say(label);
+  ui.say(`  short press (slot 1): ${a}`, "dim");
+  ui.say(`  long press (slot 2): ${b}`, "dim");
+  if (!(await ui.confirm(`swap the short and long press on ${label}?`))) {
+    ui.say("cancelled, nothing was swapped.", "warn");
+    return ui.pause();
+  }
+  const err = await ui.busy(`swapping ${label}`, () => swapSlots(key.serial));
+  if (err) ui.say(`${label}: ${err}`, "err");
+  else ui.say(`${label} swapped`, "ok");
   await ui.pause();
 }
 
@@ -922,6 +949,7 @@ async function tools() {
   const pick = await ui.choose<(() => Promise<void>) | "back">("tools", [
     { name: "doctor", value: doctor },
     { name: "test a key", value: testAKey },
+    { name: "swap presses", value: swapPresses },
     { name: "wipe", value: wipe },
     { name: "back", value: "back" },
   ]);

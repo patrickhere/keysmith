@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { testRender } from "@opentui/solid";
-import { checkKeys, exportFlow, importFlow, mainMenu, manageProfiles, programMany, programOne, testAKey, wipe } from "../src/flows";
+import { checkKeys, exportFlow, importFlow, mainMenu, manageProfiles, programMany, programOne, swapPresses, testAKey, wipe } from "../src/flows";
 import { encryptExport } from "../src/share";
 import { loadProfiles, purgeSettings, saveProfiles, settingsFile, type Profile } from "../src/store";
 import { App, ui } from "../src/ui";
@@ -345,6 +345,39 @@ test("editing a too long login asks for a shorter password before looping back",
   await flow;
 });
 
+test("swap presses exchanges the two slots after a yes", async () => {
+  const other = { text: "other", enter: false, pacing: 20 };
+  writeDevices([device("111", { slots: { 1: oldProgram, 2: other } })]);
+  const flow = swapPresses();
+  await until("short press (slot 1): programmed");
+  await pick("swap the short and long press on", 1);
+  await until("serial 111 swapped");
+  await finish(flow);
+  expect(readDevices()[0]?.slots).toEqual({ 1: other, 2: oldProgram });
+  expect(calls().at(-1)?.args).toEqual(["--device", "111", "otp", "swap", "--force"]);
+});
+
+test("swap presses does nothing when declined", async () => {
+  writeDevices([device("111", { slots: { 1: oldProgram, 2: null } })]);
+  const flow = swapPresses();
+  await until("long press (slot 2): empty");
+  await pick("swap the short and long press on");
+  await until("cancelled, nothing was swapped.");
+  await finish(flow);
+  expect(readDevices()[0]?.slots).toEqual({ 1: oldProgram, 2: null });
+  expect(calls().some(({ args }) => args.includes("swap"))).toBe(false);
+});
+
+test("swap presses turns otp back on first and leaves a key alone when that is declined", async () => {
+  writeDevices([device("111", { otp: "Disabled", slots: { 1: oldProgram, 2: null } })]);
+  const flow = swapPresses();
+  await pick("turn otp back on?", 1);
+  await until("serial 111: otp is still off.");
+  await finish(flow);
+  expect(readDevices()[0]?.slots).toEqual({ 1: oldProgram, 2: null });
+  expect(calls().some(({ args }) => args.includes("swap"))).toBe(false);
+});
+
 test("all mode distinguishes empty, programmed, OTP off and unsupported keys", async () => {
   seed();
   writeDevices([
@@ -549,6 +582,21 @@ function expectNoKeyWrites() {
   expect(calls().some(({ args }) => ["static", "delete", "config"].some((command) => args.includes(command)))).toBe(false);
 }
 
+test("test a key points at swapped presses when the short press types the long one", async () => {
+  seed({ username: "admin", long: "login" });
+  writeDevices([device("111", { slots: { 1: { text: `admin\t${password}`, enter: false }, 2: { text: password, enter: false } } })]);
+  const flow = testAKey();
+  await pick("which profile");
+  await until("short press: touch the key briefly");
+  await feedTouch("111", 1);
+  expect(await until("short press: doesn't match")).toContain("the presses on this key may be swapped.");
+  await pick("try again", 1);
+  await until("long press: hold the key about 3 seconds");
+  input.pressEscape();
+  await finish(flow);
+  expectNoKeyWrites();
+});
+
 test("test a key matches a correctly programmed key without writing to it", async () => {
   const { flow } = await startToolsKeyTest(password);
   await feedTouch("111", 1);
@@ -749,7 +797,7 @@ test("a username that leaves no room for the password is refused", async () => {
   await flow;
 });
 
-test("tools reaches doctor, key testing and wipe, then returns to the main menu", async () => {
+test("tools reaches doctor, key testing, swap presses and wipe, then returns to the main menu", async () => {
   seed();
   const flow = mainMenu();
   await pick(menu, 4);
@@ -765,6 +813,12 @@ test("tools reaches doctor, key testing and wipe, then returns to the main menu"
   await pick("done");
   await pick(menu, 4);
   await pick("tools", 2);
+  await until("swap the short and long press on");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await pick("done");
+  await pick(menu, 4);
+  await pick("tools", 3);
   await until("which keys");
   input.pressEscape();
   await Bun.sleep(200);
