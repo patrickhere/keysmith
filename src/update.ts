@@ -150,13 +150,17 @@ function installedExe(exe: string, platform: string): string {
 
 export type Launch = (version: string) => Promise<number>;
 
+// without detached, windows kills the updater as soon as keysmith exits
+export function startDetached(argv: string[]) {
+  Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }).unref();
+}
+
 export const launchUpdate: Launch = async (version) => {
   const exe = process.execPath;
   const dir = installDir(exe, process.platform);
   const argv = updateArgv(version, process.platform, exe);
   if (process.platform === "win32") {
-    const child = Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-    child.unref();
+    startDetached(argv);
     return 0;
   }
   return Bun.spawn(argv, {

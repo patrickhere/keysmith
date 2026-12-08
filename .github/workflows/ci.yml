@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -55,6 +56,8 @@ jobs:
         run: codesign --force --sign - dist/keysmith-darwin-arm64
       - if: runner.os != 'Linux'
         run: bun test/e2e/keysmith.e2e.ts
+      - if: runner.os == 'Windows'
+        run: bun test/e2e/detached.ts
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update

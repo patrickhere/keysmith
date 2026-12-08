@@ -217,6 +217,20 @@ test.each(["linux", "darwin"] as const)("installer env pins the announced versio
   }
 });
 
+test("the windows updater is detached so it outlives keysmith", async () => {
+  const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const child = { exited: Promise.resolve(0), unref() {} };
+  const spawn = spyOn(Bun, "spawn").mockReturnValue(child as unknown as ReturnType<typeof Bun.spawn>);
+  try {
+    expect(await launchUpdate("0.2.0")).toBe(0);
+    expect(spawn.mock.calls[0]![1]).toMatchObject({ detached: true });
+  } finally {
+    spawn.mockRestore();
+    Object.defineProperty(process, "platform", original);
+  }
+});
+
 test("an invalid announced version refuses to launch", async () => {
   const child = { exited: Promise.resolve(0), unref() {} };
   const spawn = spyOn(Bun, "spawn").mockReturnValue(child as unknown as ReturnType<typeof Bun.spawn>);
