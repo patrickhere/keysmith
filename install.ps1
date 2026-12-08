@@ -418,6 +418,10 @@ try {
     }
 
     Remove-IfPresent $target 'removed keysmith.exe'
+    Remove-IfPresent (Join-Path $dir 'keysmith.old.exe') $null
+    foreach ($leftover in Get-ChildItem -LiteralPath $dir -Filter 'keysmith*.new' -File -ErrorAction SilentlyContinue) {
+        Remove-IfPresent $leftover.FullName $null
+    }
     Remove-IfPresent (Join-Path $dir 'keysmith.ico') $null
     Remove-IfPresent (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\keysmith.lnk') 'removed the start menu shortcut'
     $desktop = [Environment]::GetFolderPath('Desktop')

@@ -247,6 +247,10 @@ if [ -e "$target" ] || [ -L "$target" ]; then
     rm -f -- "$target"
     step 'removed keysmith'
 fi
+rm -f -- "$dir/keysmith.old.exe"
+for leftover in "$dir"/keysmith*.new; do
+    [ -f "$leftover" ] && rm -f -- "$leftover"
+done
 if [ "$os" = Darwin ]; then
     shortcut=$HOME/Applications/keysmith.app
 else
