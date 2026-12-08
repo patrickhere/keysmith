@@ -73,6 +73,8 @@ async function exercise(keychain: boolean) {
     terminal.write("\x1b");
     await sendAfter("what do you want to do");
     if (keychain) {
+      const exportPath = join(dir, "export", "profiles.keysmith");
+      const passphrase = "keysmith e2e export passphrase";
       await sendAfter("what do you want to do", down + enter);
       await sendAfter("profile name", "field profile" + enter);
       await sendAfter("tab shows what you type", password + enter);
@@ -83,35 +85,57 @@ async function exercise(keychain: boolean) {
       await sendAfter("press enter after typing", enter);
       await sendAfter("saved field profile.");
       await sendAfter("done", enter);
-      await sendAfter("what do you want to do", enter);
-      await sendAfter("which profile", enter);
-      await sendAfter("overwrite the short press (empty)", down + enter);
-      await sendAfter("test the key now?", enter);
-      assert.deepEqual(readDevices(devices)[0]?.slots, {
-        1: { text: password, enter: true },
-        2: { text: `${username}\t${password}`, enter: true },
-      }, "the fake should persist both exact slot values and their enter flags");
-      await sendAfter("short press: touch the key briefly", touch("111", 1, devices));
-      await sendAfter("short press: matches");
-      await sendAfter("long press: hold the key about 3 seconds", touch("111", 2, devices));
-      await sendAfter("long press: matches");
-      await sendAfter("done", enter);
+      async function program() {
+        await sendAfter("what do you want to do", enter);
+        await sendAfter("which profile", enter);
+        await sendAfter("overwrite", down + enter);
+        await sendAfter("test the key now?", enter);
+        assert.deepEqual(readDevices(devices)[0]?.slots, {
+          1: { text: password, enter: true },
+          2: { text: `${username}\t${password}`, enter: true },
+        }, "the fake should persist both exact slot values and their enter flags");
+        await sendAfter("short press: touch the key briefly", touch("111", 1, devices));
+        await sendAfter("short press: matches");
+        await sendAfter("long press: hold the key about 3 seconds", touch("111", 2, devices));
+        await sendAfter("long press: matches");
+        await sendAfter("done", enter);
+      }
+      await program();
 
       await sendAfter("what do you want to do", down.repeat(3) + enter);
+      await sendAfter("export profiles", down.repeat(3) + enter);
+      await sendAfter("export 1 profile(s)", enter);
+      await sendAfter("save to", "\x1b[F\x15" + exportPath + enter);
+      await sendAfter("tab shows what you type", passphrase + enter);
+      await sendAfter("type it again", passphrase + enter);
+      await sendAfter("saved 1 profile(s) to");
+      assert.ok(await Bun.file(exportPath).exists(), "export should create its parent folder");
+      assert.ok(!readFileSync(exportPath, "utf8").includes(password), "the export should not contain the password");
+      await sendAfter("done", enter);
+
       await sendAfter("remove a profile", down.repeat(2) + enter);
       await sendAfter("remove which profile", enter);
       await sendAfter("remove field profile?", down + enter);
       await sendAfter("removed field profile.");
       await sendAfter("done", enter);
       await sendAfter("no profiles yet.");
+
+      await sendAfter("import profiles", down.repeat(2) + enter);
+      await sendAfter("path to the .keysmith file", exportPath + enter);
+      await sendAfter("tab shows what you type", `\x1b[200~${passphrase}\r\n\x1b[201~\r`);
+      await sendAfter("import 1 profile(s)?", enter);
+      await sendAfter("added:");
+      await sendAfter("done", enter);
+      await sendAfter("remove a profile");
       terminal.write("\x1b");
+      await program();
     } else {
       await sendAfter("what do you want to do", down.repeat(4) + enter);
       await sendAfter("short press (slot 1): empty");
       await sendAfter("long press (slot 2): empty");
       await sendAfter("done", enter);
     }
-    await sendAfter("what do you want to do", down.repeat(7) + enter);
+    await sendAfter("what do you want to do", down.repeat(keychain ? 5 : 7) + enter);
     assert.equal(await proc.exited, 0, "keysmith should exit normally");
   } finally {
     if (proc.exitCode === null) proc.kill();
@@ -143,7 +167,7 @@ try {
   }
   writeDevices([device()], devices);
   await exercise(keychain);
-  console.log(keychain ? "binary e2e passed: profile, both slot writes and touches, removal, and clean exit" : "binary smoke passed: key detection and clean exit");
+  console.log(keychain ? "binary e2e passed: profile, export/import, restored slot writes and touches, and clean exit" : "binary smoke passed: key detection and clean exit");
 } finally {
   try {
     const settings = join(home, "settings.json");
