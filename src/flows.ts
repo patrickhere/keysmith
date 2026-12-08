@@ -459,7 +459,8 @@ export async function programMany(pollMs = 1000) {
         } catch {}
       };
       while (true) {
-        const key = await ui.wait("plug in the next key. esc finishes.", look, pollMs);
+        const waiting = `${done.size ? `${done.size} done. ` : ""}plug in the next key. esc finishes.`;
+        const key = await ui.wait(waiting, look, pollMs);
         if (!key) break;
         last = "";
         const label = keyLabel(key);

@@ -337,6 +337,8 @@ test("swap mode writes each key as it is plugged in, rings once, and skips a don
     await until("serial 111 done, unplug it.");
     expect(bell.count()).toBe(1);
     const first = { ...device("111"), plugged: false };
+    writeDevices([first]);
+    await until("1 done. plug in the next key. esc finishes.");
     writeDevices([first, device("222")]);
     await pick("test the key now?", 1);
     await until("serial 222 done, unplug it.");
