@@ -122,7 +122,6 @@ set -e
 dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
 target=$dir/keysmith
 os=$(uname -s)
-minimum=0.1.0-rc.3
 if [ "$os" = Darwin ]; then
     settings=$HOME/Library/Application\ Support/keysmith
     vault='in your login keychain'
@@ -159,51 +158,13 @@ run_limited() {
     return "$status"
 }
 
-semver_newer() {
-    awk -v a="$1" -v b="$2" '
-        function isnum(s) { return s ~ /^[0-9]+$/ }
-        function cmp(x, y,   i, px, py, cx, cy, nx, ny, n) {
-            i = index(x, "-"); px = i ? substr(x, i + 1) : ""; if (i) x = substr(x, 1, i - 1)
-            i = index(y, "-"); py = i ? substr(y, i + 1) : ""; if (i) y = substr(y, 1, i - 1)
-            split(x, cx, "."); split(y, cy, ".")
-            for (i = 1; i <= 3; i++) {
-                if (cx[i] + 0 != cy[i] + 0) return cx[i] + 0 > cy[i] + 0 ? 1 : -1
-            }
-            if (px == py) return 0
-            if (py == "") return -1
-            if (px == "") return 1
-            nx = split(px, cx, "."); ny = split(py, cy, ".")
-            n = nx < ny ? nx : ny
-            for (i = 1; i <= n; i++) {
-                if ((cx[i] "") == (cy[i] "")) continue
-                if (isnum(cx[i]) && isnum(cy[i])) return cx[i] + 0 > cy[i] + 0 ? 1 : -1
-                if (isnum(cx[i])) return -1
-                if (isnum(cy[i])) return 1
-                return (cx[i] "") > (cy[i] "") ? 1 : -1
-            }
-            return nx > ny ? 1 : (nx < ny ? -1 : 0)
-        }
-        BEGIN { exit !(cmp(a, b) > 0) }'
-}
-
 purge_supported() {
-    out=$(mktemp "${TMPDIR:-/tmp}/keysmith-version.XXXXXX") || return 1
-    if ! run_limited 10 "$out" "$target" --version; then
+    out=$(mktemp "${TMPDIR:-/tmp}/keysmith-help.XXXXXX") || return 1
+    if run_limited 10 "$out" "$target" --help && grep -q -- '--purge' "$out"; then
         rm -f "$out"
-        return 1
+        return 0
     fi
-    line=$(sed -n 1p "$out")
     rm -f "$out"
-    set -f
-    for word in $line; do
-        word=${word#v}
-        if printf '%s\n' "$word" | grep -q '^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\(-[0-9A-Za-z.-][0-9A-Za-z.-]*\)\{0,1\}\(+[0-9A-Za-z.-]*\)\{0,1\}$'; then
-            set +f
-            semver_newer "${word%%+*}" "$minimum"
-            return
-        fi
-    done
-    set +f
     return 1
 }
 

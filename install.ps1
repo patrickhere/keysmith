@@ -274,36 +274,6 @@ $useColor = -not [Console]::IsOutputRedirected -and
 $dir = $PSScriptRoot
 $target = Join-Path $dir 'keysmith.exe'
 $settings = Join-Path $env:APPDATA 'keysmith'
-$minimum = '0.1.0-rc.3'
-
-function Compare-KeysmithVersion($A, $B) {
-    $pattern = '^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$'
-    $x = [regex]::Match($A, $pattern)
-    $y = [regex]::Match($B, $pattern)
-    foreach ($i in 1..3) {
-        $left = [decimal]$x.Groups[$i].Value
-        $right = [decimal]$y.Groups[$i].Value
-        if ($left -ne $right) { return [Math]::Sign($left - $right) }
-    }
-    $pre = $x.Groups[4].Value
-    $other = $y.Groups[4].Value
-    if ($pre -ceq $other) { return 0 }
-    if (-not $other) { return -1 }
-    if (-not $pre) { return 1 }
-    $left = $pre.Split('.')
-    $right = $other.Split('.')
-    for ($i = 0; $i -lt [Math]::Min($left.Count, $right.Count); $i++) {
-        if ($left[$i] -ceq $right[$i]) { continue }
-        $leftNum = $left[$i] -match '^\d+$'
-        $rightNum = $right[$i] -match '^\d+$'
-        if ($leftNum -and $rightNum) { return [Math]::Sign([decimal]$left[$i] - [decimal]$right[$i]) }
-        if ($leftNum) { return -1 }
-        if ($rightNum) { return 1 }
-        return [Math]::Sign([string]::CompareOrdinal($left[$i], $right[$i]))
-    }
-    return [Math]::Sign($left.Count - $right.Count)
-}
-
 function Invoke-Limited($Exe, $Argument, $Seconds) {
     $out = [IO.Path]::GetTempFileName()
     $err = [IO.Path]::GetTempFileName()
@@ -328,15 +298,8 @@ function Invoke-Limited($Exe, $Argument, $Seconds) {
 }
 
 function Test-PurgeSupported($Exe) {
-    $result = Invoke-Limited $Exe '--version' 10
-    if (-not $result -or $result.Code -ne 0) { return $false }
-    $line = @($result.Output -split "`r?`n")[0]
-    foreach ($word in ($line -split '\s+')) {
-        if ($word -match '^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') {
-            return (Compare-KeysmithVersion $word $minimum) -gt 0
-        }
-    }
-    return $false
+    $result = Invoke-Limited $Exe '--help' 10
+    return ($null -ne $result -and $result.Code -eq 0 -and $result.Output.Contains('--purge'))
 }
 
 function Get-ProfileIds($Path) {
