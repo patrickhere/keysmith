@@ -287,10 +287,11 @@ async function writeWithRecovery(job: Job, key: Key, states: [SlotState, SlotSta
   }
 }
 
-function mismatchHint(text: string, expected: string, other: string | null, enter: boolean): string {
+function mismatchHint(text: string, expected: string, other: string | null, enter: boolean, written: boolean): string {
   if (text === expected) return `the characters match, but the key ${enter ? "didn't press" : "pressed"} enter at the end.`;
   if (text.length < Math.min(2, expected.length)) return "nothing came through. touch the gold contact and try again.";
   if (text === other) return "that looks like the other press. a long press needs about 3 seconds.";
+  if (!written) return "this key may hold a different profile or other values, or this pc isn't on a us keyboard layout.";
   if (text.length === expected.length) return "the characters differ. this pc may not be using a us keyboard layout.";
   return "it typed something else. check you touched the right key.";
 }
@@ -305,7 +306,7 @@ async function testKey(job: Job, ask = true) {
       const capture = await ui.capture(`${press}: ${touch}`);
       if (capture === null) return;
       const matches = capture.text === expected && capture.enter === job.profile.enter;
-      const hint = matches ? "" : mismatchHint(capture.text, expected, job.slots[i === 0 ? 1 : 0], job.profile.enter);
+      const hint = matches ? "" : mismatchHint(capture.text, expected, job.slots[i === 0 ? 1 : 0], job.profile.enter, ask);
       capture.text = "";
       if (matches) {
         ui.say(`${press}: matches`, "ok");

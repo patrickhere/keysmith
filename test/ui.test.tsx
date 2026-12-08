@@ -488,7 +488,7 @@ test("test a key reports a different password without writing to the key", async
   const { flow } = await startToolsKeyTest("Sample32!");
   await feedTouch("111", 1);
   const result = await until("short press: doesn't match");
-  expect(result).toContain("the characters differ. this pc may not be using a us keyboard layout.");
+  expect(result).toContain("this key may hold a different profile or other values");
   await pick("try again", 1);
   await finish(flow);
   expect(touch("111", 1)).toBe("Sample32!");
