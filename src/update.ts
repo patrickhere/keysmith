@@ -85,8 +85,16 @@ export async function checkForUpdate(version: string, request: Fetch = fetch, no
 }
 
 let found: string | null = null;
+let announced = Promise.withResolvers<void>();
 export const foundUpdate = () => found;
-export const setFoundUpdate = (version: string | null) => void (found = version);
+export const setFoundUpdate = (version: string | null) => {
+  found = version;
+  if (!version) return;
+  announced.resolve();
+  announced = Promise.withResolvers<void>();
+};
+// settles the next time an update is found
+export const updateFound = () => announced.promise;
 
 export function installCommand(platform = process.platform): string {
   return platform === "win32" ? `irm ${INSTALL_URL} | iex` : `curl -fsSL ${INSTALL_URL} | sh`;

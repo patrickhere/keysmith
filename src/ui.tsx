@@ -61,8 +61,15 @@ export const ui = {
   capture(label: string): Promise<Capture | null> {
     return ask((resolve) => ({ kind: "capture", label, resolve }));
   },
-  choose<T>(label: string, options: Choice<T>[]): Promise<T | null> {
-    return ask((resolve) => ({ kind: "choice", label, options, resolve: resolve as (v: unknown) => void }));
+  // interrupt gives up on this prompt (null, like esc) if it is still the one on screen
+  choose<T>(label: string, options: Choice<T>[], interrupt?: Promise<unknown>): Promise<T | null> {
+    return ask((resolve) => {
+      const p: Prompt = { kind: "choice", label, options, resolve: resolve as (v: unknown) => void };
+      void interrupt?.then(() => {
+        if (prompt() === p) resolve(null as T);
+      });
+      return p;
+    });
   },
   // null means esc, which callers treat as cancel
   confirm(label: string, yesFirst = false): Promise<boolean | null> {

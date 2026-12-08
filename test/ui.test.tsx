@@ -827,6 +827,39 @@ test("the update notice stays under the title when the screen changes", async ()
   ui.notice("");
 });
 
+test("an update found while the main menu is open shows update now without a key press", async () => {
+  seed();
+  const flow = mainMenu();
+  expect(await until(menu)).not.toContain("update now");
+  try {
+    setFoundUpdate("0.2.0");
+    const shown = await until("update now (0.2.0)");
+    expect(shown.indexOf("update now (0.2.0)")).toBeLessThan(shown.indexOf("program a key"));
+    await pick(menu, 6);
+    await flow;
+  } finally {
+    setFoundUpdate(null);
+  }
+});
+
+test("an update found inside a flow leaves that prompt alone and shows on return", async () => {
+  seed();
+  const flow = mainMenu();
+  await pick(menu, 3);
+  await until("add a profile");
+  try {
+    setFoundUpdate("0.2.0");
+    await Bun.sleep(100);
+    expect(await until("add a profile")).not.toContain("update now");
+    await pick("add a profile", 5);
+    await until("update now (0.2.0)");
+    await pick(menu, 6);
+    await flow;
+  } finally {
+    setFoundUpdate(null);
+  }
+});
+
 test("update now is first only when a newer version is known, and no goes back to the menu", async () => {
   seed();
   const flow = mainMenu();

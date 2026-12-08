@@ -6,7 +6,7 @@ import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./sh
 import { checkKeychain, deletePattern, loadProfiles, readPattern, removeSkippedProfiles, savePattern, saveProfiles, settingsFile, type Profile } from "./store";
 import { checkFit, checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
-import { foundUpdate, readUpdateCache } from "./update";
+import { foundUpdate, readUpdateCache, updateFound } from "./update";
 import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, parseYkmanMajor, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
 
 const PRESS_CHOICES = [
@@ -902,7 +902,7 @@ export async function mainMenu(): Promise<"update" | void> {
       { name: "profiles", value: manageProfiles },
       { name: "tools", value: tools },
       { name: "quit", value: "quit" as const },
-    ]);
+    ], newer ? undefined : updateFound());
     if (pick === "quit") return;
     if (pick === null) continue;
     if (pick === "update") {
