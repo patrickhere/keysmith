@@ -103,12 +103,31 @@ test("a damaged cache is ignored", async () => {
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+const hour = 60 * 60 * 1000;
+
 test.each([
   ["a network failure", async () => { throw new Error("offline"); }],
   ["a non-200 response", async () => new Response(null, { status: 403 })],
   ["invalid JSON", async () => new Response("bad json")],
-  ["unexpected JSON", async () => Response.json([{ tag_name: "v0.1.1" }])],
-])("%s returns null and records the attempt", async (_label, request) => {
+])("%s returns null and tries again in an hour", async (_label, request) => {
+  expect(await checkForUpdate("0.1.0", request, now)).toBeNull();
+  expect(JSON.parse(readFileSync(cache, "utf8"))).toEqual({ checkedAt: checkedAt - day + hour, latest: null });
+  const retry = releases("v0.1.1");
+  expect(await checkForUpdate("0.1.0", retry, () => checkedAt + hour - 1)).toBeNull();
+  expect(retry).not.toHaveBeenCalled();
+  expect(await checkForUpdate("0.1.0", retry, () => checkedAt + hour)).toBe("0.1.1");
+});
+
+test("a failed check keeps the newer version already known", async () => {
+  writeFileSync(cache, JSON.stringify({ checkedAt: checkedAt - day - 1, latest: "0.1.1" }));
+  const request = async () => new Response(null, { status: 403 });
+  expect(await checkForUpdate("0.1.0", request, now)).toBe("0.1.1");
+  expect(JSON.parse(readFileSync(cache, "utf8"))).toEqual({ checkedAt: checkedAt - day + hour, latest: "0.1.1" });
+  expect(await checkForUpdate("0.1.0", releases(), () => checkedAt + 1)).toBe("0.1.1");
+});
+
+test("a response with no usable releases records the attempt", async () => {
+  const request = async () => Response.json([{ tag_name: "v0.1.1" }]);
   expect(await checkForUpdate("0.1.0", request, now)).toBeNull();
   expect(JSON.parse(readFileSync(cache, "utf8"))).toEqual({ checkedAt, latest: null });
   const retry = releases("v0.1.1");

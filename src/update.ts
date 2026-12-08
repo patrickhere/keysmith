@@ -2,7 +2,8 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { settingsDir } from "./store";
 
-const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 const RELEASES_API = "https://api.github.com/repos/patrickhere/keysmith/releases?per_page=20";
 const INSTALL_URL = "https://keysmith.hartforge.dev/install";
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -45,9 +46,9 @@ async function fetchLatest(running: Version, request: Fetch): Promise<Version | 
     redirect: "error",
     signal: AbortSignal.timeout(4000),
   });
-  if (response.status !== 200) return null;
+  if (response.status !== 200) throw new Error(`releases returned ${response.status}`);
   const releases: unknown = await response.json();
-  if (!Array.isArray(releases)) return null;
+  if (!Array.isArray(releases)) throw new Error("unexpected releases response");
   let latest: Version | null = null;
   for (const release of releases) {
     if (release?.draft !== false || typeof release.tag_name !== "string") continue;
@@ -69,10 +70,12 @@ export async function checkForUpdate(version: string, request: Fetch = fetch, no
     const cache = await readUpdateCache();
     let latest = cache?.latest ? parseVersion(cache.latest) : null;
     if (!cache || checkedAt - cache.checkedAt >= DAY) {
-      latest = await fetchLatest(running, request).catch(() => null);
+      let failed = false;
+      latest = await fetchLatest(running, request).catch(() => ((failed = true), latest));
       await mkdir(dir, { recursive: true });
       const temp = `${file}.${crypto.randomUUID()}.tmp`;
-      await writeFile(temp, JSON.stringify({ checkedAt, latest: latest?.text ?? null }) + "\n", { mode: 0o600 });
+      // after a failed fetch, keep what we knew and look again in an hour
+      await writeFile(temp, JSON.stringify({ checkedAt: failed ? checkedAt - DAY + HOUR : checkedAt, latest: latest?.text ?? null }) + "\n", { mode: 0o600 });
       await rename(temp, file);
     }
     return latest && (!latest.pre.length || running.pre.length) && compare(latest, running) > 0 ? latest.text : null;
