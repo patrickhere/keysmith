@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { buildJob, clearJob, overwriteText, writeJob, type Job, type WriteFailure } from "./job";
-import { exportProfiles, importProfiles, MIN_PASSPHRASE, readExport } from "./share";
+import { checkExport, exportProfiles, importProfiles, MIN_PASSPHRASE, readExport, WRONG_PASSPHRASE } from "./share";
 import { checkKeychain, deletePattern, loadProfiles, readPattern, removeSkippedProfiles, savePattern, saveProfiles, settingsFile, type Profile } from "./store";
 import { checkFit, checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
 import { ui } from "./ui";
@@ -848,17 +848,29 @@ export async function exportFlow() {
 
 export async function importFlow() {
   ui.screen("import profiles");
-  const path = await askPath("path to the .keysmith file (you can drag it in)");
-  if (path === null) return;
-  const source = cleanPath(path);
-  const passphrase = await ui.secret("passphrase");
-  if (passphrase === null) return;
+  let source: string;
+  while (true) {
+    const path = await askPath("path to the .keysmith file (you can drag it in)");
+    if (path === null) return;
+    source = cleanPath(path);
+    try {
+      checkExport(source);
+      break;
+    } catch (e) {
+      ui.say((e as Error).message, "err");
+    }
+  }
   let incoming;
-  try {
-    incoming = await ui.busy("decrypting", () => readExport(source, passphrase));
-  } catch (e) {
-    ui.say((e as Error).message, "err");
-    return ui.pause();
+  while (true) {
+    const passphrase = await ui.secret("passphrase");
+    if (passphrase === null) return;
+    try {
+      incoming = await ui.busy("decrypting", () => readExport(source, passphrase));
+      break;
+    } catch (e) {
+      ui.say((e as Error).message, "err");
+      if ((e as Error).message !== WRONG_PASSPHRASE) return ui.pause();
+    }
   }
   ui.say(`the file has ${incoming.length} profile(s):`);
   for (const s of incoming) describe({ ...s, id: "" });

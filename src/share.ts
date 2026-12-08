@@ -10,6 +10,7 @@ const FORMAT = "keysmith-export";
 const AAD = Buffer.from("keysmith-export-v1");
 const SCRYPT = { N: 2 ** 17, r: 8, p: 1, maxmem: 256 * 1024 * 1024 };
 export const MIN_PASSPHRASE = 12;
+export const WRONG_PASSPHRASE = "wrong passphrase, or the file was changed.";
 const MAX_FILE_BYTES = 1024 * 1024;
 
 function deriveKey(passphrase: string, salt: Buffer, params: { N: number; r: number; p: number }): Promise<Buffer> {
@@ -70,7 +71,7 @@ function strictBase64(value: unknown, bytes?: number): Buffer {
   return buf;
 }
 
-export async function decryptExport(text: string, passphrase: string): Promise<SharedProfile[]> {
+function parseExport(text: string): any {
   let file: any;
   try {
     file = JSON.parse(text);
@@ -78,6 +79,11 @@ export async function decryptExport(text: string, passphrase: string): Promise<S
     throw new Error("that isn't a keysmith export file.");
   }
   if (file?.format !== FORMAT || file.version !== 1) throw new Error("that isn't a keysmith export file, or it's from a newer version.");
+  return file;
+}
+
+export async function decryptExport(text: string, passphrase: string): Promise<SharedProfile[]> {
+  const file = parseExport(text);
   const kdf = file.kdf ?? {};
   if (kdf.name !== "scrypt" || kdf.N !== SCRYPT.N || kdf.r !== SCRYPT.r || kdf.p !== SCRYPT.p || file.cipher?.name !== "aes-256-gcm") {
     throw new Error("this export uses settings keysmith doesn't accept.");
@@ -95,7 +101,7 @@ export async function decryptExport(text: string, passphrase: string): Promise<S
   try {
     plain = Buffer.concat([decipher.update(blob.subarray(0, blob.length - 16)), decipher.final()]);
   } catch {
-    throw new Error("wrong passphrase, or the file was changed.");
+    throw new Error(WRONG_PASSPHRASE);
   }
   let parsed: any;
   try {
@@ -126,15 +132,21 @@ export async function exportProfiles(profiles: Profile[], passphrase: string, pa
   writeFileSync(path, data, { mode: 0o600 });
 }
 
-export async function readExport(path: string, passphrase: string): Promise<SharedProfile[]> {
-  let text: string;
+function readExportText(path: string): string {
   try {
     if (statSync(path).size > MAX_FILE_BYTES) throw new Error("too big");
-    text = readFileSync(path, "utf8");
+    return readFileSync(path, "utf8");
   } catch {
     throw new Error(`couldn't open ${path}, or it's too big to be a keysmith export.`);
   }
-  return decryptExport(text, passphrase);
+}
+
+export function checkExport(path: string) {
+  parseExport(readExportText(path));
+}
+
+export async function readExport(path: string, passphrase: string): Promise<SharedProfile[]> {
+  return decryptExport(readExportText(path), passphrase);
 }
 
 // every password is saved under a fresh id first, and the settings file only points at them

@@ -804,14 +804,12 @@ test("encrypted export round trips through a file and import can skip or replace
   };
   const wrong = await open("incorrect passphrase");
   await until("wrong passphrase, or the file was changed.");
-  await finish(wrong.flow);
   expect(keychain.size).toBe(0);
   expect(loadProfiles().profiles).toEqual([]);
-
-  const importing = await open();
+  await type("tab shows what you type", passphrase);
   await pick("import 1 profile(s)?");
   await until("added: client a");
-  await finish(importing.flow);
+  await finish(wrong.flow);
   const [imported] = loadProfiles().profiles;
   expect(imported).toEqual({ ...profile, id: expect.any(String) });
   expect(keychain.get(imported!.id)).toBe(password);
@@ -830,6 +828,21 @@ test("encrypted export round trips through a file and import can skip or replace
   expect(keychain.has(imported!.id)).toBe(false);
   expect([...keychain.values()]).toEqual([password]);
 }, 15000);
+
+test("import rejects missing and non-keysmith files before asking for a passphrase", async () => {
+  const path = join(dir, "missing.keysmith");
+  const flow = importFlow();
+  await type("path to the .keysmith file", path);
+  expect(await until(`couldn't open ${path}`)).toContain("path to the .keysmith file");
+  expect(await frame()).not.toContain("tab shows what you type");
+
+  writeFileSync(path, "{}");
+  await type("path to the .keysmith file", path);
+  expect(await until("that isn't a keysmith export file")).not.toContain("tab shows what you type");
+  input.pressEscape();
+  await Bun.sleep(200);
+  await flow;
+});
 
 test("duplicate names in an encrypted file are rejected before changing settings or the keychain", async () => {
   seed();
