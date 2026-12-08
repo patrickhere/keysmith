@@ -455,7 +455,6 @@ case ":$PATH:" in
         esac
         printf 'add this line to %s, then open a new terminal:\n' "$path_rc"
         printf "export PATH='%s':\"\$PATH\"\n" "$(shell_quote "$dir")"
-        path_hint=$(printf 'remove this line from %s if you added it:\n%s' "$rc" "$path_line")
         next='open a new terminal and run keysmith'
         ;;
 esac
