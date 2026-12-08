@@ -578,6 +578,16 @@ test("doctor reports valid settings and update cache, and leaves keychain and se
   }
 });
 
+test("a press that is left alone doesn't say it presses enter", async () => {
+  seed({ enter: true });
+  const { flow } = await program();
+  const shown = await until("short press: password, then enter");
+  expect(shown).toContain("long press: left alone");
+  expect(shown).not.toContain("left alone, then enter");
+  await pick("test the key now?", 1);
+  await finish(flow);
+});
+
 test("tools reaches doctor and wipe, then returns to the main menu", async () => {
   seed();
   const flow = mainMenu();

@@ -20,11 +20,11 @@ function currentFirst<T>(list: { name: string; value: T }[], current: T) {
 }
 
 function describe(p: Profile) {
-  const enter = p.enter ? ", then enter" : "";
+  const press = (mode: PressMode) => pressLabel(mode) + (p.enter && mode !== "none" ? ", then enter" : "");
   ui.say(p.name);
   if (p.username) ui.say(`  username: ${p.username}`, "dim");
-  ui.say(`  short press: ${pressLabel(p.short)}${enter}`, "dim");
-  ui.say(`  long press: ${pressLabel(p.long)}${enter}`, "dim");
+  ui.say(`  short press: ${press(p.short)}`, "dim");
+  ui.say(`  long press: ${press(p.long)}`, "dim");
 }
 
 function pickProfile(profiles: Profile[], label: string) {
