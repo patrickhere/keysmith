@@ -10,6 +10,7 @@ function ykman(...args: string[]) {
 assert.equal(parseYkmanMajor(ykman("--version")), 5);
 for (const [args, flags] of [
   [["otp", "static", "--help"], ["--keyboard-layout", "--no-enter", "--force"]],
+  [["otp", "settings", "--help"], ["--pacing", "--enter", "--no-enter", "--force"]],
   [["config", "usb", "--help"], ["--enable", "--lock-code", "--force"]],
   [["--help"], ["--device"]],
 ] as const) {

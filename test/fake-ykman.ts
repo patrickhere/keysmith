@@ -163,6 +163,7 @@ if (command[0] === "info") {
     for (const slot of [1, 2] as const) console.log(`Slot ${slot}: ${key.slots[slot] ? "programmed" : "empty"}`);
     process.exit(0);
   }
+  const pacing = option("--pacing", "-p");
   const layout = (option("--keyboard-layout", "-k") ?? "MODHEX").toUpperCase();
   const enter = !flag("--no-enter");
   flag("--enter");
@@ -185,9 +186,20 @@ if (command[0] === "info") {
     if (slot === key.failSlot) {
       fail('Failed to write to the YubiKey. Make sure the device does not have restricted access (see "ykman otp --help" for more info).');
     }
-    key.slots[slot] = { text, enter };
+    key.slots[slot] = { text, enter, pacing: 0 };
     writeDevices(devices);
     console.log(`Static password stored in slot ${slot}.`);
+  } else if (action === "settings") {
+    const program = key.slots[slot];
+    if (!program) fail("Not possible to update settings on an empty slot.");
+    if (pacing !== undefined && !["0", "20", "40", "60"].includes(pacing)) fail(`Invalid value for '-p' / '--pacing': ${pacing}`);
+    if (!force) confirm(`Update the settings for slot ${slot}? All existing settings will be overwritten.`);
+    if (key.failSettings) {
+      fail('Failed to write to the YubiKey. Make sure the device does not have restricted access (see "ykman otp --help" for more info).');
+    }
+    key.slots[slot] = { text: program.text, enter, pacing: Number(pacing ?? 0) };
+    writeDevices(devices);
+    console.log(`Settings for slot ${slot} updated.`);
   } else if (action === "delete") {
     if (!force && !key.slots[slot]) fail("Not possible to delete an empty slot.");
     if (!force) confirm(`Do you really want to delete the configuration of slot ${slot}?`);

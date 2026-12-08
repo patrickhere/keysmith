@@ -1,7 +1,7 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export type Slot = 1 | 2;
-type Program = { text: string; enter: boolean };
+type Program = { text: string; enter: boolean; pacing?: number };
 
 export type Device = {
   serial: string | null;
@@ -14,6 +14,7 @@ export type Device = {
   plugged: boolean;
   slots: Record<Slot, Program | null>;
   failSlot?: Slot;
+  failSettings?: boolean;
   infoUnavailable?: boolean;
 };
 

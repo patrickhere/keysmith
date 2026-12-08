@@ -3,6 +3,9 @@ export const MAX_SLOT_CHARS = 38;
 export type PressMode = "password" | "login" | "none";
 export const PRESS_MODES: PressMode[] = ["password", "login", "none"];
 
+export type Pacing = 0 | 20 | 40 | 60;
+export const PACINGS: Pacing[] = [0, 20, 40, 60];
+
 const PLACEHOLDER = /\{([A-Za-z0-9_]+)\}/g;
 
 // the key types US keyboard scancodes, so only printable ascii is allowed

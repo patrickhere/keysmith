@@ -5,7 +5,7 @@ import { buildJob, writeJob, type Job } from "../src/job";
 import { loadProfiles, removeSkippedProfiles, saveProfiles, type Profile } from "../src/store";
 import { checkFit, checkPattern, checkPresses, fill, isTypeable, placeholders, staticLength } from "../src/text";
 import { deleteSlot, enableOtp, findYkman, installPlan, listKeys, otpStatus, parseOtpStatus, parseYkmanMajor, run, slotStatus, YKMAN_TIMEOUT } from "../src/ykman";
-import { device, touch, writeDevices } from "./devices";
+import { device, readDevices, touch, writeDevices } from "./devices";
 import { fixture } from "./fixtures";
 
 const { calls, close, home, reset, restoreEnv, wrapper } = fixture();
@@ -13,7 +13,7 @@ beforeEach(reset);
 afterEach(restoreEnv);
 afterAll(close);
 
-const profile: Profile = { id: "p1", name: "test", username: "admin", short: "password", long: "login", enter: true };
+const profile: Profile = { id: "p1", name: "test", username: "admin", short: "password", long: "login", enter: true, pacing: 0 };
 
 describe("text", () => {
   test("placeholders are found once each, in order", () => {
@@ -86,6 +86,47 @@ describe("jobs", () => {
     const writes = calls().filter((c) => c.args.includes("static"));
     expect(writes).toHaveLength(1);
     expect(writes[0]!.args).toContain("--no-enter");
+  });
+
+  test("typing speed is set after each write and keeps the enter setting", async () => {
+    const job = buildJob({ ...profile, pacing: 40, enter: false }, "abc", {}) as Job;
+    expect(await writeJob(job, "111")).toBeNull();
+    const steps = calls().map((c) => c.args.slice(2).filter((a) => !["--force", "--keyboard-layout", "US"].includes(a)));
+    expect(steps).toEqual([
+      ["otp", "static", "--no-enter", "1"],
+      ["otp", "settings", "--pacing", "40", "--no-enter", "1"],
+      ["otp", "static", "--no-enter", "2"],
+      ["otp", "settings", "--pacing", "40", "--no-enter", "2"],
+    ]);
+    expect(readDevices()[0]!.slots).toEqual({
+      1: { text: "abc", enter: false, pacing: 40 },
+      2: { text: "admin\tabc", enter: false, pacing: 40 },
+    });
+    expect(touch("111", 1)).toBe("abc");
+  });
+
+  test("enter profiles pass --enter to the settings call", async () => {
+    const job = buildJob({ ...profile, long: "none", pacing: 20 }, "abc", {}) as Job;
+    expect(await writeJob(job, "111")).toBeNull();
+    expect(calls().at(-1)!.args).toEqual(["--device", "111", "otp", "settings", "--force", "--pacing", "20", "--enter", "1"]);
+    expect(touch("111", 1)).toBe("abc\r");
+  });
+
+  test("pacing 0 makes no settings call", async () => {
+    const job = buildJob(profile, "abc", {}) as Job;
+    expect(await writeJob(job, "111")).toBeNull();
+    expect(calls().some((c) => c.args.includes("settings"))).toBe(false);
+  });
+
+  test("a failed settings call keeps the written press and asks for recovery", async () => {
+    writeDevices([device("111", { failSettings: true })]);
+    const job = buildJob({ ...profile, pacing: 20 }, "abc", {}) as Job;
+    expect(await writeJob(job, "111")).toEqual({
+      message: expect.stringContaining("the short press was written but its typing speed couldn't be set: "),
+      recover: true,
+    });
+    expect(touch("111", 1)).toBe("abc\r");
+    expect(touch("111", 2)).toBe("");
   });
 
   test("a failed long press says the short press was already written", async () => {
@@ -355,6 +396,16 @@ describe("virtual ykman contract", () => {
   });
 });
 
+describe("virtual ykman settings", () => {
+  test("settings changes enter and pacing but keeps the secret, and refuses an empty slot", async () => {
+    expect((await run(["otp", "settings", "--force", "--pacing", "20", "1"])).err).toBe("ERROR: Not possible to update settings on an empty slot.");
+    await run(["otp", "static", "--force", "--keyboard-layout", "US", "1"], "abc\n");
+    expect(await run(["otp", "settings", "--force", "--pacing", "60", "--no-enter", "1"])).toEqual({ code: 0, out: "Settings for slot 1 updated.", err: "" });
+    expect(readDevices()[0]!.slots[1]).toEqual({ text: "abc", enter: false, pacing: 60 });
+    expect((await run(["otp", "settings", "--force", "--pacing", "30", "1"])).code).toBe(1);
+  });
+});
+
 describe("store", () => {
   test("profiles round trip and nothing secret is in the file", () => {
     saveProfiles([profile]);
@@ -379,6 +430,14 @@ describe("store", () => {
     removeSkippedProfiles();
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ ...settings, profiles: [good] });
     expect(loadProfiles()).toEqual({ profiles: [profile], skipped: [] });
+  });
+
+  test("a settings file without typing speed loads as 0 and a bad value is skipped", () => {
+    const { pacing: _, ...old } = profile;
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ version: 1, profiles: [old, { ...old, id: "p2", name: "slow", pacing: 30 }, { ...old, id: "p3", name: "fast", pacing: 60 }] }));
+    const { profiles, skipped } = loadProfiles();
+    expect(profiles.map((p) => [p.name, p.pacing])).toEqual([["test", 0], ["fast", 60]]);
+    expect(skipped).toEqual(["entry 2: bad typing speed in slow"]);
   });
 
   test("a damaged file is reported, not silently reset", () => {

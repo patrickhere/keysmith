@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { checkPresses, checkUsername, PRESS_MODES, type PressMode } from "./text";
+import { checkPresses, checkUsername, PACINGS, PRESS_MODES, type Pacing, type PressMode } from "./text";
 
 export type Profile = {
   id: string;
@@ -10,6 +10,7 @@ export type Profile = {
   short: PressMode;
   long: PressMode;
   enter: boolean;
+  pacing: Pacing;
 };
 
 const SERVICE = "keysmith";
@@ -35,6 +36,8 @@ function parseProfile(raw: unknown): Profile {
     throw new Error(`bad press setting in ${p.name}`);
   }
   if (typeof p.enter !== "boolean") throw new Error(`bad enter setting in ${p.name}`);
+  const pacing = p.pacing === undefined ? 0 : p.pacing;
+  if (!PACINGS.includes(pacing as Pacing)) throw new Error(`bad typing speed in ${p.name}`);
   const profile: Profile = {
     id: p.id,
     name: p.name,
@@ -42,6 +45,7 @@ function parseProfile(raw: unknown): Profile {
     short: p.short as PressMode,
     long: p.long as PressMode,
     enter: p.enter,
+    pacing: pacing as Pacing,
   };
   const shape = checkPresses(profile.short, profile.long, profile.username);
   if (shape) throw new Error(`${profile.name}: ${shape}`);

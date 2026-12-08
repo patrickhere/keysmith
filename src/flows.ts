@@ -4,15 +4,22 @@ import { join } from "node:path";
 import { buildJob, clearJob, overwriteText, writeJob, type Job, type WriteFailure } from "./job";
 import { checkExport, exportProfiles, importProfiles, MIN_PASSPHRASE, readExport, WRONG_PASSPHRASE } from "./share";
 import { checkKeychain, deletePattern, loadProfiles, readPattern, removeSkippedProfiles, savePattern, saveProfiles, settingsFile, type Profile } from "./store";
-import { checkFit, checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type PressMode } from "./text";
+import { checkFit, checkPattern, checkPresses, checkUsername, checkValue, placeholders, pressLabel, type Pacing, type PressMode } from "./text";
 import { ui } from "./ui";
 import { foundUpdate, type Install, installUpdate, readUpdateCache, Refused, updateFound } from "./update";
-import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, parseYkmanMajor, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
+import { deleteSlot, enableOtp, listKeys, OTP_CONNECTION_ERROR, otpStatus, parseYkmanMajor, setPacing, slotStatus, version, writeStatic, YKMAN_TIMEOUT, ykman, type Key, type SlotState } from "./ykman";
 
 const PRESS_CHOICES = [
   { name: "password", value: "password" as PressMode },
   { name: "username, tab, password", value: "login" as PressMode },
   { name: "nothing, leave that slot alone", value: "none" as PressMode },
+];
+
+const PACING_CHOICES = [
+  { name: "normal (no pause)", value: 0 as Pacing },
+  { name: "20 ms pause per character (recommended)", value: 20 as Pacing },
+  { name: "40 ms (for slow consoles)", value: 40 as Pacing },
+  { name: "60 ms (slowest)", value: 60 as Pacing },
 ];
 
 function currentFirst<T>(list: { name: string; value: T }[], current: T) {
@@ -25,6 +32,7 @@ function describe(p: Profile) {
   if (p.username) ui.say(`  username: ${p.username}`, "dim");
   ui.say(`  short press: ${press(p.short)}`, "dim");
   ui.say(`  long press: ${press(p.long)}`, "dim");
+  if (p.pacing) ui.say(`  typing: ${p.pacing} ms pause`, "dim");
 }
 
 function pickProfile(profiles: Profile[], label: string) {
@@ -248,7 +256,7 @@ async function writeKey(job: Job, key: Key, states: [SlotState, SlotState], bloc
     if (problem) return problem;
     if (!(await confirmNewState())) return "overwrite cancelled.";
     return write();
-  });
+  }, (serial, slot, pacing, enter) => ui.busy(`setting the typing speed on ${label}`, () => setPacing(serial, slot, pacing, enter)));
 }
 
 async function writeWithRecovery(job: Job, key: Key, states: [SlotState, SlotState]): Promise<string | null> {
@@ -658,8 +666,10 @@ async function askShape(base: Omit<Profile, "id" | "name">, pattern: string | nu
     if (long === null) return null;
     const enter = await ui.choose("press enter after typing", currentFirst([{ name: "yes", value: true }, { name: "no", value: false }], base.enter));
     if (enter === null) return null;
+    const pacing = await ui.choose("typing speed", currentFirst(PACING_CHOICES, base.pacing));
+    if (pacing === null) return null;
     const problem = checkPresses(short, long, username) ?? (pattern === null ? null : checkFit(pattern, short, long, username));
-    if (!problem) return { username, short, long, enter };
+    if (!problem) return { username, short, long, enter, pacing };
     ui.say(problem, "err");
   }
 }
@@ -692,7 +702,7 @@ async function addProfile() {
   if (!name) return;
   const pattern = await askPattern();
   if (pattern === null) return;
-  const shape = await askShape({ username: "", short: "password", long: "login", enter: true }, pattern);
+  const shape = await askShape({ username: "", short: "password", long: "login", enter: true, pacing: 20 }, pattern);
   if (!shape) return;
   const profile: Profile = { id: crypto.randomUUID(), name, ...shape };
   try {

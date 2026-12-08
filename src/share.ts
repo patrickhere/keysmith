@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, scrypt } from "node:cryp
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { deletePattern, loadProfiles, readPattern, savePattern, saveProfiles, type Profile } from "./store";
-import { checkFit, checkPattern, checkPresses, checkUsername, PRESS_MODES, type PressMode } from "./text";
+import { checkFit, checkPattern, checkPresses, checkUsername, PACINGS, PRESS_MODES, type Pacing, type PressMode } from "./text";
 
 export type SharedProfile = Omit<Profile, "id"> & { pattern: string };
 
@@ -49,6 +49,8 @@ function checkShared(raw: unknown): SharedProfile {
     throw new Error(`${p.name} has a bad press setting.`);
   }
   if (typeof p.enter !== "boolean") throw new Error(`${p.name} has a bad enter setting.`);
+  const pacing = p.pacing === undefined ? 0 : p.pacing;
+  if (!PACINGS.includes(pacing as Pacing)) throw new Error("bad typing speed.");
   if (typeof p.pattern !== "string") throw new Error(`${p.name} has no password.`);
   const problem = checkPattern(p.pattern) ?? checkPresses(p.short as PressMode, p.long as PressMode, p.username) ?? checkFit(p.pattern, p.short as PressMode, p.long as PressMode, p.username);
   if (problem) throw new Error(`${p.name}: ${problem}`);
@@ -58,6 +60,7 @@ function checkShared(raw: unknown): SharedProfile {
     short: p.short as PressMode,
     long: p.long as PressMode,
     enter: p.enter,
+    pacing: pacing as Pacing,
     pattern: p.pattern,
   };
 }

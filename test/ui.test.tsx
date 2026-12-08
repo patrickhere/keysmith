@@ -23,7 +23,7 @@ const screen = await testRender(() => <App />, { width: 120, height: 48 });
 const input = screen.mockInput;
 const password = "Sample321";
 const oldProgram = { text: "old", enter: true };
-const profile: Profile = { id: "p1", name: "client a", username: "", short: "password", long: "none", enter: false };
+const profile: Profile = { id: "p1", name: "client a", username: "", short: "password", long: "none", enter: false, pacing: 0 };
 const menu = "what do you want to do";
 const lockCode = "0123456789abcdef0123456789abcdef";
 const passphrase = "fixture export passphrase";
@@ -171,6 +171,7 @@ test("first run offers import and add, then programs and verifies both presses o
   await pick("short press types");
   await pick("long press (hold about 3 seconds) types");
   await pick("press enter after typing");
+  await pick("typing speed");
   await until("saved client a.");
   await pick("done");
 
@@ -184,8 +185,8 @@ test("first run offers import and add, then programs and verifies both presses o
   await pick("overwrite the short press", 1);
   expect(await until("test the key now?")).not.toContain("Gate1234");
   expect(readDevices()[0]?.slots).toEqual({
-    1: { text: "Gate1234#", enter: true },
-    2: { text: "admin\tGate1234#", enter: true },
+    1: { text: "Gate1234#", enter: true, pacing: 20 },
+    2: { text: "admin\tGate1234#", enter: true, pacing: 20 },
   });
   expect(keychain.size).toBe(1);
   expect(readFileSync(settingsFile(), "utf8")).not.toContain("Gate");
@@ -283,6 +284,39 @@ test.each(["retry", "wipe", "leave"] as const)("a half write can %s", async (act
   await finish(flow);
   expect(touch("111", 1)).toBe(action === "wipe" ? "" : password);
   expect(touch("111", 2)).toBe(action === "retry" ? password : "");
+});
+
+test("typing speed is applied after each press with the enter setting kept", async () => {
+  seed({ pacing: 40, enter: false, long: "password" });
+  const { flow } = await program();
+  await until("typing: 40 ms pause");
+  await pick("test the key now?", 1);
+  await finish(flow);
+  expect(readDevices()[0]?.slots).toEqual({
+    1: { text: password, enter: false, pacing: 40 },
+    2: { text: password, enter: false, pacing: 40 },
+  });
+  const writes = calls().filter(({ args }) => args.includes("static") || args.includes("settings"));
+  expect(writes.map(({ args }) => args[3] + args.at(-1))).toEqual(["static1", "settings1", "static2", "settings2"]);
+  expect(writes[1]!.args).toEqual(["--device", "111", "otp", "settings", "--force", "--pacing", "40", "--no-enter", "1"]);
+});
+
+test("a profile without typing speed makes no settings call", async () => {
+  seed({ long: "password" });
+  const { flow } = await program();
+  await pick("test the key now?", 1);
+  await finish(flow);
+  expect(calls().some(({ args }) => args.includes("settings"))).toBe(false);
+});
+
+test("a failed typing speed call says the password was written and offers the same choices", async () => {
+  seed({ pacing: 20 });
+  writeDevices([device("111", { failSettings: true })]);
+  const { flow } = await program();
+  expect(await until("what now for")).toContain("the short press was written but its typing speed couldn't be set");
+  await pick("what now for", 2);
+  await finish(flow);
+  expect(touch("111", 1)).toBe(password);
 });
 
 test("all mode distinguishes empty, programmed, OTP off and unsupported keys", async () => {
@@ -679,6 +713,7 @@ test("a username that leaves no room for the password is refused", async () => {
   await pick("short press types");
   await pick("long press (hold about 3 seconds) types");
   await pick("press enter after typing");
+  await pick("typing speed");
   await until("username, tab and password come to 40 characters");
   input.pressEscape();
   await Bun.sleep(200);
@@ -741,6 +776,7 @@ test("profile edits preserve the old password or replace it under a fresh ID, an
     await pick("short press types");
     await pick("long press (hold about 3 seconds) types");
     await pick("press enter after typing");
+  await pick("typing speed");
     await pick("change the password too?", change ? 1 : 0);
     if (change) {
       await type("tab shows what you type", "new fixture value");

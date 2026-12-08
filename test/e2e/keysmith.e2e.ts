@@ -83,6 +83,7 @@ async function exercise(keychain: boolean) {
       await sendAfter("short press types", enter);
       await sendAfter("long press (hold about 3 seconds) types", enter);
       await sendAfter("press enter after typing", enter);
+      await sendAfter("typing speed", enter);
       await sendAfter("saved field profile.");
       await sendAfter("done", enter);
       async function program() {
@@ -91,9 +92,9 @@ async function exercise(keychain: boolean) {
         await sendAfter("overwrite", down + enter);
         await sendAfter("test the key now?", enter);
         assert.deepEqual(readDevices(devices)[0]?.slots, {
-          1: { text: password, enter: true },
-          2: { text: `${username}\t${password}`, enter: true },
-        }, "the fake should persist both exact slot values and their enter flags");
+          1: { text: password, enter: true, pacing: 20 },
+          2: { text: `${username}\t${password}`, enter: true, pacing: 20 },
+        }, "the fake should persist both exact slot values, their enter flags and the typing speed");
         await sendAfter("short press: touch the key briefly", touch("111", 1, devices));
         await sendAfter("short press: matches");
         await sendAfter("long press: hold the key about 3 seconds", touch("111", 2, devices));

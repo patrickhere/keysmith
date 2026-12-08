@@ -5,7 +5,7 @@
 
 programs yubikey otp slots so a touch types a login for you. runs on windows, macOS and linux.
 
-a profile says what each press types. a short tap can type the password, and a long press (about 3 seconds) can type the username, tab, then the password. either one can hit enter at the end or leave a slot alone.
+a profile says what each press types. a short tap can type the password, and a long press (about 3 seconds) can type the username, tab, then the password, or either press can be left alone. two settings apply to both presses: whether the key hits enter at the end, and a typing speed. new profiles start at a 20 ms pause per character, because some consoles and remote sessions drop characters from a key that types at full speed.
 
 passwords can have placeholders like `{site}` or `{room}`. keysmith asks for each one when you program a key, so one profile covers every site that follows the same scheme. the values you type for placeholders show on screen, so keep the secret part in the password itself.
 

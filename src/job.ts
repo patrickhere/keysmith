@@ -1,6 +1,6 @@
 import type { Profile } from "./store";
 import { fill, MAX_SLOT_CHARS, slotText } from "./text";
-import { writeStatic, YKMAN_TIMEOUT, type SlotState } from "./ykman";
+import { setPacing, writeStatic, YKMAN_TIMEOUT, type SlotState } from "./ykman";
 
 export type Job = {
   profile: Profile;
@@ -32,20 +32,23 @@ export function overwriteText(job: Job, states?: [SlotState, SlotState]): string
 
 export type WriteFailure = { message: string; recover: boolean };
 
-export async function writeJob(job: Job, serial: string, write = writeStatic): Promise<WriteFailure | null> {
+export async function writeJob(job: Job, serial: string, write = writeStatic, pace = setPacing): Promise<WriteFailure | null> {
   let wrote = false;
   for (const slot of [1, 2] as const) {
     const text = job.slots[slot - 1];
     if (text === null) continue;
     const err = await write(serial, slot, text, job.profile.enter);
+    const which = slot === 1 ? "short press" : "long press";
     if (err) {
-      const which = slot === 1 ? "short press" : "long press";
       return {
         message: wrote ? `the short press was written but the long press failed: ${err}` : `the ${which} failed: ${err}`,
         recover: wrote || err === YKMAN_TIMEOUT,
       };
     }
     wrote = true;
+    const { pacing, enter } = job.profile;
+    const slow = pacing ? await pace(serial, slot, pacing, enter) : null;
+    if (slow) return { message: `the ${which} was written but its typing speed couldn't be set: ${slow}`, recover: true };
   }
   return null;
 }

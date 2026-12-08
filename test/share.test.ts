@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { decryptExport, encryptExport, type SharedProfile } from "../src/share";
 
 const shared: SharedProfile[] = [
-  { name: "client a", username: "admin", short: "password", long: "login", enter: true, pattern: "Word{vlan}Word!" },
+  { name: "client a", username: "admin", short: "password", long: "login", enter: true, pacing: 0, pattern: "Word{vlan}Word!" },
 ];
 
 test("export round trips with the right passphrase", async () => {
@@ -49,4 +49,17 @@ test("damaged base64 and a short iv are refused before any key work", async () =
 test("two profiles with the same name are refused", async () => {
   const file = await encryptExport([shared[0]!, shared[0]!], "correct horse battery");
   await expect(decryptExport(file, "correct horse battery")).rejects.toThrow("two profiles named client a");
+});
+
+test("an export from before typing speed existed imports with 0, and a bad speed is refused", async () => {
+  const { pacing: _, ...old } = shared[0]!;
+  const file = await encryptExport([old as SharedProfile], "correct horse battery");
+  expect(await decryptExport(file, "correct horse battery")).toEqual(shared);
+  const bad = await encryptExport([{ ...shared[0]!, pacing: 30 as 0 }], "correct horse battery");
+  await expect(decryptExport(bad, "correct horse battery")).rejects.toThrow("bad typing speed.");
+});
+
+test("typing speed survives an export round trip", async () => {
+  const slow = [{ ...shared[0]!, pacing: 40 as const }];
+  expect(await decryptExport(await encryptExport(slow, "correct horse battery"), "correct horse battery")).toEqual(slow);
 });

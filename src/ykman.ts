@@ -174,6 +174,16 @@ export async function writeStatic(serial: string, slot: 1 | 2, value: string, en
   }
 }
 
+// settings rewrites every flag it isn't given, so enter has to be passed again
+export async function setPacing(serial: string, slot: 1 | 2, pacing: number, enter: boolean): Promise<string | null> {
+  try {
+    const r = await run(["--device", serial, "otp", "settings", "--force", "--pacing", String(pacing), enter ? "--enter" : "--no-enter", String(slot)]);
+    return r.code === 0 ? null : errorOf(r);
+  } catch {
+    return "ykman stopped unexpectedly. check the key and try again.";
+  }
+}
+
 export async function deleteSlot(serial: string, slot: 1 | 2): Promise<string | null> {
   try {
     const r = await run(["--device", serial, "otp", "delete", "--force", String(slot)]);
