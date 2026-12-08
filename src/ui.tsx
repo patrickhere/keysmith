@@ -118,7 +118,7 @@ function TextPrompt(props: { p: Extract<Prompt, { kind: "text" }> }) {
   return (
     <box flexDirection="column">
       <text fg={ACCENT}>{props.p.label}</text>
-      <input focused value={props.p.initial} onSubmit={(v: string) => props.p.resolve(v.trim())} />
+      <input focused scrollMargin={0} value={props.p.initial} onSubmit={(v: string) => props.p.resolve(v.trim())} />
     </box>
   );
 }

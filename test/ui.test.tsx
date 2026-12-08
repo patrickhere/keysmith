@@ -122,6 +122,19 @@ async function feedTouch(serial: string, slot: Slot, submit = true) {
   }
 }
 
+test("a long prefilled path shows from its start when it fits", async () => {
+  const path = "C:\\Users\\patrick\\Documents\\keysmith\\keysmith-12-07-2026.keysmith";
+  screen.resize(80, 48);
+  try {
+    const asked = ui.text("save to", path);
+    expect(await until("save to")).toContain(path);
+    input.pressEscape();
+    expect(await asked).toBeNull();
+  } finally {
+    screen.resize(120, 48);
+  }
+});
+
 test("escape redraws the main menu and quit exits it", async () => {
   seed();
   const flow = mainMenu();
