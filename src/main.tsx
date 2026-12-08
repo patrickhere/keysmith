@@ -83,7 +83,8 @@ export async function main(args = process.argv, createRenderer = createCliRender
   }
 
   if (process.stdout.isTTY) process.stdout.write("\x1b]0;keysmith\x07");
-  const renderer = await createRenderer({ exitOnCtrlC: true });
+  // a click on the log would otherwise steal focus from the prompt and swallow arrow keys
+  const renderer = await createRenderer({ exitOnCtrlC: true, autoFocus: false });
   // ctrl+c can destroy the renderer while a flow is still waiting for input.
   const closed = new Promise<void>((resolve) => renderer.once("destroy", resolve));
   let picked: "update" | void;

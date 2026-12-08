@@ -68,6 +68,10 @@ async function exercise(keychain: boolean) {
 
   try {
     await sendAfter("profiles: 0");
+    await sendAfter("what do you want to do", "\x1b[<0;100;20M\x1b[<0;100;20m" + down + enter);
+    await sendAfter("profile name");
+    terminal.write("\x1b");
+    await sendAfter("what do you want to do");
     if (keychain) {
       await sendAfter("what do you want to do", down + enter);
       await sendAfter("profile name", "field profile" + enter);
