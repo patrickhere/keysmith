@@ -396,6 +396,8 @@ fi
 case "$version" in
     .|..|*[!a-zA-Z0-9._+-]*) fail 'invalid release version' ;;
 esac
+curl -q -fsSLI --max-time 15 "https://github.com/patrickhere/keysmith/releases/download/$version/SHA256SUMS" >/dev/null ||
+    fail "couldn't find keysmith $version."
 step "found $version"
 
 dir=${KEYSMITH_INSTALL_DIR:-$HOME/.local/bin}

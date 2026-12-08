@@ -541,6 +541,17 @@ if ($interactive) {
             $step = 'invalid release version'
             throw $step
         }
+        try {
+            Invoke-WebRequest -UseBasicParsing -Method Head `
+                -Uri "https://github.com/patrickhere/keysmith/releases/download/$version/SHA256SUMS" | Out-Null
+        } catch {
+            # only a 404 means the release is missing. anything else is left for the download to report
+            $status = $_.Exception.Response.StatusCode
+            if ($status -and [int]$status -eq 404) {
+                $step = "couldn't find keysmith $version."
+                throw $step
+            }
+        }
         Write-InstallStep "found $version"
 
         $step = 'could not open the install folder'
