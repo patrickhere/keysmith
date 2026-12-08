@@ -695,7 +695,7 @@ async function askName(profiles: Profile[], current = "", selfId = ""): Promise<
   }
 }
 
-async function addProfile() {
+export async function addProfile() {
   ui.screen("new profile");
   const { profiles } = loadProfiles();
   const name = await askName(profiles);
@@ -715,7 +715,7 @@ async function addProfile() {
   await ui.pause();
 }
 
-async function editProfile() {
+export async function editProfile() {
   ui.screen("edit profile");
   const { profiles } = loadProfiles();
   const old = await pickProfile(profiles, "edit which profile");
@@ -723,10 +723,16 @@ async function editProfile() {
   const name = await askName(profiles, old.name, old.id);
   if (!name) return;
   const current = await readPattern(old.id).catch(() => null);
-  const shape = await askShape(old, current);
+  const shape = await askShape(old, null);
   if (!shape) return;
-  const change = await ui.confirm("change the password too?");
+  let change = await ui.confirm("change the password too?");
   if (change === null) return;
+  const tooLong = !change && current !== null && checkFit(current, shape.short, shape.long, shape.username);
+  if (tooLong) {
+    ui.say(tooLong, "err");
+    ui.say("enter a shorter password to go on, or press esc to cancel.", "dim");
+    change = true;
+  }
   let pattern: string | null = null;
   if (change) {
     pattern = await askPattern(shape);

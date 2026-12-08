@@ -319,6 +319,32 @@ test("a failed typing speed call says the password was written and offers the sa
   expect(touch("111", 1)).toBe(password);
 });
 
+test("editing a too long login asks for a shorter password before looping back", async () => {
+  seed({ username: "admin", long: "login", pacing: 40 }, "x".repeat(32));
+  const flow = manageProfiles();
+  await pick("edit a profile", 1);
+  await pick("edit which profile");
+  await type("profile name", "");
+  await type("username (blank for none)", "istrator");
+  await pick("short press types");
+  await pick("long press (hold about 3 seconds) types");
+  await pick("press enter after typing");
+  const speed = await until("typing speed");
+  expect(speed.indexOf("40 ms (for slow consoles)")).toBeLessThan(speed.indexOf("normal (no pause)"));
+  await pick("typing speed");
+  await pick("change the password too?");
+  await until("username, tab and password come to 46 characters");
+  await type("tab shows what you type", "short value");
+  await type("type it again", "short value");
+  await until("saved client a.");
+  const [saved] = loadProfiles().profiles;
+  expect(saved).toMatchObject({ username: "administrator", pacing: 40 });
+  expect([...keychain]).toEqual([[saved?.id, "short value"]]);
+  await pick("done");
+  input.pressEscape();
+  await flow;
+});
+
 test("all mode distinguishes empty, programmed, OTP off and unsupported keys", async () => {
   seed();
   writeDevices([
