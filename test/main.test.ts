@@ -30,6 +30,18 @@ afterEach(() => {
 
 afterAll(close);
 
+function useMemoryKeychain() {
+  const original = Bun.secrets;
+  const values = new Map<string, string>();
+  const fake: typeof Bun.secrets = {
+    set: async (entry) => void values.set(entry.name, entry.value),
+    get: async (entry) => values.get(entry.name) ?? null,
+    delete: async (entry) => values.delete(entry.name),
+  };
+  Object.assign(Bun, { secrets: fake });
+  return () => Object.assign(Bun, { secrets: original });
+}
+
 test("version exits before looking for ykman or opening a terminal", async () => {
   process.env.KEYSMITH_YKMAN = "/does/not/exist";
   const log = spyOn(console, "log").mockImplementation(() => {});
@@ -38,6 +50,47 @@ test("version exits before looking for ykman or opening a terminal", async () =>
     expect(log.mock.calls).toEqual([["keysmith 0.1.0"]]);
   } finally {
     log.mockRestore();
+  }
+});
+
+test("--doctor prints the checks without a TTY and exits 0 when nothing failed", async () => {
+  const restoreKeychain = useMemoryKeychain();
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const question = spyOn(globalThis, "prompt").mockImplementation(() => null);
+  try {
+    expect(await main(["--doctor"], async () => {
+      throw new Error("doctor opened the TUI");
+    })).toBe(0);
+    const text = log.mock.calls.flat().join("\n");
+    expect(text).toContain("ok: ykman: YubiKey Manager (ykman) version: 5.9.2");
+    expect(text).toContain("ok: keychain: write, read and delete work");
+    expect(text).toContain("warn: update check: turned off");
+    expect(text).toContain("ok: keys plugged in: 1");
+    expect(question).not.toHaveBeenCalled();
+  } finally {
+    restoreKeychain();
+    log.mockRestore();
+    question.mockRestore();
+  }
+});
+
+test("--doctor reports missing ykman and exits 1 without opening a terminal", async () => {
+  process.env.KEYSMITH_YKMAN = "/does/not/exist";
+  const restoreKeychain = useMemoryKeychain();
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const question = spyOn(globalThis, "prompt").mockImplementation(() => null);
+  try {
+    expect(await main(["--doctor"], async () => {
+      throw new Error("doctor opened the TUI");
+    })).toBe(1);
+    const text = log.mock.calls.flat().join("\n");
+    expect(text).toContain("err: ykman:");
+    expect(text).toContain("err: keys plugged in:");
+    expect(question).not.toHaveBeenCalled();
+  } finally {
+    restoreKeychain();
+    log.mockRestore();
+    question.mockRestore();
   }
 });
 
@@ -216,7 +269,7 @@ test.each(["--help", "-h"])("%s prints usage without starting anything", async (
       throw new Error("help opened the TUI");
     })).toBe(0);
     const text = log.mock.calls.flat().join("\n");
-    for (const word of ["--version", "--help", "--purge", "KEYSMITH_NO_UPDATE_CHECK", "KEYSMITH_HOME", "KEYSMITH_YKMAN"]) expect(text).toContain(word);
+    for (const word of ["--version", "--help", "--doctor", "--purge", "KEYSMITH_NO_UPDATE_CHECK", "KEYSMITH_HOME", "KEYSMITH_YKMAN"]) expect(text).toContain(word);
     expect(log).toHaveBeenCalledTimes(1);
   } finally {
     log.mockRestore();

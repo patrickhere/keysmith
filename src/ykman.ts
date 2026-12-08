@@ -36,12 +36,12 @@ export function findYkman(): string | null {
   return candidates.find((p) => existsSync(p)) ?? null;
 }
 
-export function useYkman(path: string) {
+export function useYkman(path: string | null) {
   ykmanPath = path;
 }
 
 export function ykman(): string {
-  if (!ykmanPath) throw new Error("ykman hasn't been located yet");
+  if (!ykmanPath) throw new Error("not found. install yubikey manager 5.x and try again.");
   return ykmanPath;
 }
 

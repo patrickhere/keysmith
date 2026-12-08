@@ -542,54 +542,64 @@ export async function checkKeys() {
   await ui.pause();
 }
 
-async function doctor() {
-  ui.screen("doctor");
+export type DoctorLine = { label: string; status: "ok" | "warn" | "err"; text: string };
+type DoctorBusy = <T>(label: string, work: () => Promise<T>) => Promise<T>;
+
+export async function doctorLines(busy: DoctorBusy = (_label, work) => work()): Promise<DoctorLine[]> {
+  const lines: DoctorLine[] = [];
+  const add = (label: string, status: DoctorLine["status"], text: string) => lines.push({ label, status, text });
   try {
     const path = ykman();
-    const found = await ui.busy("checking ykman", version);
-    if (parseYkmanMajor(found) === 5) ui.say(`ykman: ${found} at ${path}`, "ok");
-    else ui.say(`ykman: need 5.x, found ${found} at ${path}`, "err");
+    const found = await busy("checking ykman", version);
+    if (parseYkmanMajor(found) === 5) add("ykman", "ok", `ykman: ${found} at ${path}`);
+    else add("ykman", "err", `ykman: need 5.x, found ${found} at ${path}`);
   } catch (e) {
-    ui.say(`ykman: ${(e as Error).message}`, "err");
+    add("ykman", "err", `ykman: ${(e as Error).message}`);
   }
   try {
-    await ui.busy("checking the keychain", checkKeychain);
-    ui.say("keychain: write, read and delete work", "ok");
+    await busy("checking the keychain", checkKeychain);
+    add("keychain", "ok", "keychain: write, read and delete work");
   } catch (e) {
-    const hint = process.platform === "linux" ? " linux needs a secret service like gnome keyring." : "";
-    ui.say(`keychain: ${(e as Error).message}${hint}`, "err");
+    const hint = process.platform === "linux" ? ". linux needs a secret service like gnome keyring." : "";
+    add("keychain", "err", `keychain: ${(e as Error).message}${hint}`);
   }
   try {
     const { profiles, skipped } = loadProfiles();
     const state = existsSync(settingsFile()) ? "readable" : "no file yet";
-    ui.say(`settings: ${state} (${profiles.length} profile${profiles.length === 1 ? "" : "s"}, ${skipped.length} skipped)`, skipped.length ? "warn" : "ok");
+    add("settings", skipped.length ? "warn" : "ok", `settings: ${state} (${profiles.length} profile${profiles.length === 1 ? "" : "s"}, ${skipped.length} skipped)`);
   } catch (e) {
-    ui.say(`settings: ${(e as Error).message}`, "err");
+    add("settings", "err", `settings: ${(e as Error).message}`);
   }
   if (process.env.KEYSMITH_NO_UPDATE_CHECK) {
-    ui.say("update check: turned off", "warn");
+    add("update check", "warn", "update check: turned off");
   } else {
     const cache = await readUpdateCache();
-    if (!cache) ui.say("update check: no cached check", "warn");
+    if (!cache) add("update check", "warn", "update check: no cached check");
     else {
       const checked = new Date(cache.checkedAt);
       const result = cache.latest ? `latest release ${cache.latest}` : "no release recorded";
-      ui.say(`update check: last checked ${dateLabel(checked)} ${checked.toTimeString().slice(0, 5)} (local), ${result}`, cache.latest ? "ok" : "warn");
+      add("update check", cache.latest ? "ok" : "warn", `update check: last checked ${dateLabel(checked)} ${checked.toTimeString().slice(0, 5)} (local), ${result}`);
     }
   }
   try {
-    const { keys, total, denied } = await ui.busy("looking for keys", listKeys);
-    ui.say(`keys plugged in: ${total}`, total && keys.length === total ? "ok" : "warn");
-    if (denied) ui.say(deniedKeys(denied), "warn");
+    const { keys, total, denied } = await busy("looking for keys", listKeys);
+    add("keys", total && keys.length === total ? "ok" : "warn", `keys plugged in: ${total}`);
+    if (denied) add("keys", "warn", deniedKeys(denied));
     const missing = total - keys.length - denied;
-    if (missing) ui.say(`${missing} key(s) don't report a serial number.`, "warn");
+    if (missing) add("keys", "warn", `${missing} key(s) don't report a serial number.`);
     for (const key of keys) {
-      const otp = await ui.busy(`checking otp on ${keyLabel(key)}`, () => otpStatus(key.serial));
-      ui.say(`${keyLabel(key)}, otp over usb: ${OTP_LABELS[otp]}`, otp === "enabled" ? "ok" : "warn");
+      const otp = await busy(`checking otp on ${keyLabel(key)}`, () => otpStatus(key.serial));
+      add(key.serial, otp === "enabled" ? "ok" : "warn", `${keyLabel(key)}, otp over usb: ${OTP_LABELS[otp]}`);
     }
   } catch (e) {
-    ui.say(`keys plugged in: ${(e as Error).message}`, "err");
+    add("keys", "err", `keys plugged in: ${(e as Error).message}`);
   }
+  return lines;
+}
+
+async function doctor() {
+  ui.screen("doctor");
+  for (const line of await doctorLines(ui.busy)) ui.say(line.text, line.status);
   await ui.pause();
 }
 

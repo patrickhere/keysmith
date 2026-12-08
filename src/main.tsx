@@ -1,7 +1,7 @@
 import "./env";
 import { createCliRenderer } from "@opentui/core";
 import { render } from "@opentui/solid";
-import { mainMenu } from "./flows";
+import { doctorLines, mainMenu } from "./flows";
 import { purgeSettings } from "./store";
 import { App, ui } from "./ui";
 import { checkForUpdate, foundUpdate, type Launch, launchUpdate, setFoundUpdate, updateNotice } from "./update";
@@ -58,6 +58,7 @@ const HELP = `keysmith programs yubikey static passwords from saved profiles.
 flags:
   --version  print the version
   --help     show this text
+  --doctor   print health checks and exit
   --purge    remove saved profiles, passwords and settings
 
 environment:
@@ -76,6 +77,12 @@ export async function main(args = process.argv, createRenderer = createCliRender
     return 0;
   }
   if (args.includes("--purge")) return purgeSettings();
+  if (args.includes("--doctor")) {
+    useYkman(findYkman());
+    const lines = await doctorLines();
+    for (const line of lines) console.log(`${line.status}: ${line.text}`);
+    return lines.some((line) => line.status === "err") ? 1 : 0;
+  }
 
   if (!(await ensureYkman())) {
     if (process.platform === "win32") prompt("press enter to close");
