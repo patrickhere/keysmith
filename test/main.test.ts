@@ -202,7 +202,9 @@ test.each(["win32", "linux"] as const)("update now closes the renderer, then lau
   expect(calls).toHaveLength(1);
   expect(calls[0]!.destroyed).toBe(true);
   expect(calls[0]!.version).toBe("0.2.0");
-  expect(updateArgv("0.2.0", platform).join(" ")).toContain("keysmith.hartforge.dev/install");
+  const argv = updateArgv("0.2.0", platform);
+  const script = platform === "win32" ? Buffer.from(argv.at(-1)!, "base64").toString("utf16le") : argv.join(" ");
+  expect(script).toContain("keysmith.hartforge.dev/install");
   expect(opened).toBe(platform === "win32");
 });
 

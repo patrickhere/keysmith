@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, posix, win32 } from "node:path";
 import { settingsDir } from "./store";
 
 const HOUR = 60 * 60 * 1000;
@@ -104,17 +105,55 @@ export function updateNotice(version: string, platform = process.platform): stri
   return `keysmith ${version} is out. pick "update now" in the menu, or close keysmith and run: ${installCommand(platform)}`;
 }
 
-export function updateArgv(version: string, platform = process.platform): string[] {
+const FAILED = "update failed. your old keysmith is still installed.";
+
+// the installer puts the new binary in KEYSMITH_INSTALL_DIR, so aim it at the running one
+function installDir(exe: string, platform: string): string | null {
+  const { basename, dirname } = platform === "win32" ? win32 : posix;
+  return /^keysmith(\.exe)?$/i.test(basename(exe)) ? dirname(exe) : null;
+}
+
+const psLiteral = (text: string) => `'${text.replace(/['\u2018\u2019\u201a\u201b]/g, (c) => c + c)}'`;
+
+export function updateArgv(version: string, platform = process.platform, exe = process.execPath): string[] {
   if (!parseVersion(version)) throw new Error("invalid update version");
-  if (platform !== "win32") return ["sh", "-c", installCommand(platform)];
-  const script = `$env:KEYSMITH_VERSION='v${version}'; Start-Sleep -Seconds 2; ${installCommand(platform)}; Read-Host 'press enter to close'`;
-  return ["cmd.exe", "/c", "start", "keysmith update", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script];
+  if (platform !== "win32") {
+    const script = `${installCommand(platform)}; [ "$("$KEYSMITH_EXE" --version 2>/dev/null)" = "keysmith \${KEYSMITH_VERSION#v}" ] && exec "$KEYSMITH_EXE"; echo '${FAILED}'; exit 1`;
+    return ["sh", "-c", script];
+  }
+  const script = windowsUpdateScript(version, exe);
+  // cmd.exe reparses the command line, so the script travels encoded rather than quoted
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return ["cmd.exe", "/c", "start", "keysmith update", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded];
+}
+
+export function windowsUpdateScript(version: string, exe = process.execPath): string {
+  if (/[\r\n\0]/.test(exe)) throw new Error("invalid executable path");
+  const dir = installDir(exe, "win32");
+  return [
+    `$env:KEYSMITH_VERSION='v${version}'`,
+    ...(dir ? [`$env:KEYSMITH_INSTALL_DIR=${psLiteral(dir)}`] : []),
+    "$dir = if ($env:KEYSMITH_INSTALL_DIR) { $env:KEYSMITH_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'keysmith' }",
+    "$exe = Join-Path $dir 'keysmith.exe'",
+    "Start-Sleep -Seconds 2",
+    `try { powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '${installCommand("win32")}' } catch {}`,
+    "$got = try { (& $exe --version | Out-String).Trim() } catch { '' }",
+    `if ($got -eq 'keysmith ${version}') { & $exe } else { Write-Host '${FAILED}'; Read-Host 'press enter to close' }`,
+  ].join("; ");
+}
+
+// a hand-downloaded binary isn't replaced in place, the installer uses its default folder
+function installedExe(exe: string, platform: string): string {
+  if (installDir(exe, platform)) return exe;
+  return join(process.env.KEYSMITH_INSTALL_DIR || join(homedir(), ".local", "bin"), "keysmith");
 }
 
 export type Launch = (version: string) => Promise<number>;
 
 export const launchUpdate: Launch = async (version) => {
-  const argv = updateArgv(version);
+  const exe = process.execPath;
+  const dir = installDir(exe, process.platform);
+  const argv = updateArgv(version, process.platform, exe);
   if (process.platform === "win32") {
     const child = Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     child.unref();
@@ -124,6 +163,6 @@ export const launchUpdate: Launch = async (version) => {
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",
-    env: { ...process.env, KEYSMITH_VERSION: `v${version}` },
+    env: { ...process.env, KEYSMITH_VERSION: `v${version}`, KEYSMITH_EXE: installedExe(exe, process.platform), ...(dir && { KEYSMITH_INSTALL_DIR: dir }) },
   }).exited;
 };

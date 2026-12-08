@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkForUpdate, launchUpdate, updateArgv, updateNotice } from "../src/update";
+import { checkForUpdate, launchUpdate, updateArgv, updateNotice, windowsUpdateScript } from "../src/update";
 
 const day = 24 * 60 * 60 * 1000;
 const checkedAt = Date.UTC(2026, 0, 1);
@@ -159,14 +159,45 @@ test.each([
 ] as const)("notice and installer argv on %s", (platform, command) => {
   expect(updateNotice("0.2.0", platform)).toBe(`keysmith 0.2.0 is out. pick "update now" in the menu, or close keysmith and run: ${command}`);
   const argv = updateArgv("0.2.0", platform);
+  const script = platform === "win32" ? Buffer.from(argv.at(-1)!, "base64").toString("utf16le") : argv.at(-1)!;
+  expect(script).toContain("https://keysmith.hartforge.dev/install");
+  expect(script).toContain("update failed. your old keysmith is still installed.");
+  expect(script).toContain("--version");
   if (platform === "win32") {
     expect(argv.slice(0, 5)).toEqual(["cmd.exe", "/c", "start", "keysmith update", "powershell.exe"]);
-    expect(argv.at(-1)).toStartWith("$env:KEYSMITH_VERSION='v0.2.0'; Start-Sleep");
-    expect(argv.at(-1)).toContain("https://keysmith.hartforge.dev/install");
+    expect(argv.at(-2)).toBe("-EncodedCommand");
+    expect(argv.at(-1)).toMatch(/^[A-Za-z0-9+/=]+$/);
+    // cmd.exe would split the command line at an unquoted & if any of these got through
+    expect(script).not.toContain('"');
+    expect(script).toStartWith("$env:KEYSMITH_VERSION='v0.2.0'; ");
+    expect(script).toContain("if ($got -eq 'keysmith 0.2.0') { & $exe } else {");
+    expect(script).toContain("Read-Host 'press enter to close'");
+    expect(script).toContain("try {");
   } else {
-    expect(argv).toEqual(["sh", "-c", command]);
-    expect(argv.join(" ")).not.toContain("KEYSMITH_VERSION");
+    expect(argv.slice(0, 2)).toEqual(["sh", "-c"]);
+    expect(script).toContain('exec "$KEYSMITH_EXE"');
+    expect(script).toContain("keysmith ${KEYSMITH_VERSION#v}");
+    expect(script).toContain("exit 1");
   }
+});
+
+test("windows embeds the exe path as a safe powershell literal", () => {
+  const script = (exe: string) => windowsUpdateScript("0.2.0", exe);
+  const quoted = script("C:\\Users\\o'brien\\keysmith\\keysmith.exe");
+  expect(quoted).toContain("$env:KEYSMITH_INSTALL_DIR='C:\\Users\\o''brien\\keysmith'");
+  expect(script("C:\\a\\\u2019x\\keysmith.exe")).toContain("$env:KEYSMITH_INSTALL_DIR='C:\\a\\\u2019\u2019x'");
+  // a hand-downloaded exe gets the new version in the default folder, so that's the one to check
+  const downloaded = script("C:\\Downloads\\keysmith-windows-x64.exe");
+  expect(downloaded).not.toContain("$env:KEYSMITH_INSTALL_DIR='");
+  expect(downloaded).not.toContain("Downloads");
+  expect(downloaded).toContain("Join-Path $env:LOCALAPPDATA 'keysmith'");
+  expect(() => script("C:\\a\nb\\keysmith.exe")).toThrow("invalid executable path");
+  expect(() => script("C:\\a\0b\\keysmith.exe")).toThrow("invalid executable path");
+});
+
+test.each(["linux", "darwin"] as const)("%s never puts the exe path in the script", (platform) => {
+  const exe = "/home/o'brien $(touch x)/keysmith";
+  expect(updateArgv("0.2.0", platform, exe).join(" ")).not.toContain("brien");
 });
 
 test.each(["linux", "darwin"] as const)("installer env pins the announced version on %s", async (platform) => {
@@ -178,7 +209,8 @@ test.each(["linux", "darwin"] as const)("installer env pins the announced versio
     expect(await launchUpdate("0.2.0")).toBe(0);
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(spawn.mock.calls[0]![0]).toEqual(updateArgv("0.2.0", platform));
-    expect(spawn.mock.calls[0]![1]).toMatchObject({ env: { KEYSMITH_VERSION: "v0.2.0" } });
+    const installed = join(process.env.KEYSMITH_INSTALL_DIR || join(homedir(), ".local", "bin"), "keysmith");
+    expect(spawn.mock.calls[0]![1]).toMatchObject({ env: { KEYSMITH_VERSION: "v0.2.0", KEYSMITH_EXE: installed } });
   } finally {
     spawn.mockRestore();
     Object.defineProperty(process, "platform", original);

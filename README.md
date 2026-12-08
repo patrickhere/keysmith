@@ -23,7 +23,7 @@ mac and linux:
 curl -fsSL https://keysmith.hartforge.dev/install | sh
 ```
 
-when a newer release is out, keysmith offers "update now" in the menu, which closes it and reruns the installer.
+when a newer release is out, keysmith offers "update now" in the menu, which closes it, reruns the installer and opens the new version. if the install fails it says so and your old version stays.
 
 you can also grab the binary for your machine from the [releases page](https://github.com/patrickhere/keysmith/releases) and run it from a terminal:
 
